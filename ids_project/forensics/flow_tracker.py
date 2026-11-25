@@ -266,6 +266,7 @@ class FlowTracker:
                 "tcp_flags": flags,
                 "payload_preview": payload_sample,
                 "raw_hex": record.get("raw_hex"),
+                "raw_bytes": record.get("raw_bytes"),
                 "pcap_segment_id": pcap_segment_id,
                 "packet_index": packet_index,
             }
@@ -310,6 +311,9 @@ class FlowTracker:
                 context_pkts = list(self._flow_context.get(flow_id, []))
                 for pkt in context_pkts:
                     evt_data = pkt.copy()
+                    raw_b = evt_data.pop("raw_bytes", None)
+                    if not evt_data.get("raw_hex") and raw_b is not None:
+                        evt_data["raw_hex"] = raw_b.hex()
                     if pkt.get("event_id") == event_id or alert_id is not None:
                         evt_data["alert_id"] = alert_id
                     try:

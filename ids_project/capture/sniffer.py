@@ -421,14 +421,15 @@ def start_sniff(
         metrics.record_extraction_success()
         metrics.record_engine_submission()
 
-        # 3. Wire bytes / hex and flow identity assignment
-        if raw_bytes is None:
-            try:
-                raw_bytes = bytes(pkt)
-            except Exception:
-                raw_bytes = None
-        if raw_bytes is not None:
-            record["raw_hex"] = raw_bytes.hex()
+        # 3. Wire bytes (hex encoding deferred until alert correlation) and flow identity
+        if flow_tracker is not None:
+            if raw_bytes is None:
+                try:
+                    raw_bytes = bytes(pkt)
+                except Exception:
+                    raw_bytes = None
+            if raw_bytes is not None:
+                record["raw_bytes"] = raw_bytes
 
         if seg_id is not None:
             record["pcap_segment_id"] = seg_id

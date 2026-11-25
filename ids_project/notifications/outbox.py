@@ -31,7 +31,7 @@ class NotificationOutboxManager:
     Manages non-blocking outbox enqueueing and asynchronous background delivery.
     """
 
-    def __init__(self, conn=None, min_severity: str = "high",
+    def __init__(self, conn=None, min_severity: str = "medium",
                  cooldown_s: float = 300.0, max_retries: int = 3,
                  main_conn=None, cooldown_seconds=None):
         self._conn = conn if conn is not None else main_conn
@@ -91,6 +91,7 @@ class NotificationOutboxManager:
                 user=cfg.get("user", ""),
                 password=pwd,
                 from_addr=cfg.get("from_addr", ""),
+                from_name=cfg.get("from_name", "NetGuard IDS"),
                 to_addr=cfg.get("to_addr", ""),
                 use_tls=bool(cfg.get("use_tls", True)),
             )
@@ -150,6 +151,26 @@ class NotificationOutboxManager:
                 logger.error(f"Failed to persist {name_lower} configuration: {exc}")
                 return False, f"Failed to persist configuration: {exc}"
 
+            # Re-queue any stale 'unconfigured' outbox jobs for this provider so they
+            # are delivered now that credentials are available.
+            try:
+                new_p = self._providers[name_lower]
+                if new_p.is_configured and new_p.has_recipient:
+                    with self._lock:
+                        cur = self._conn.cursor()
+                        cur.execute(
+                            "UPDATE notification_outbox SET status = 'pending', next_retry_at = ?, error_message = NULL "
+                            "WHERE provider = ? AND status = 'unconfigured'",
+                            (time.time(), name_lower)
+                        )
+                        requeued = cur.rowcount
+                        self._conn.commit()
+                        cur.close()
+                    if requeued:
+                        logger.info(f"Re-queued {requeued} previously unconfigured {name_lower} notification(s) for delivery.")
+            except Exception as exc:
+                logger.debug(f"Failed to re-queue unconfigured jobs for {name_lower}: {exc}")
+
         return True, f"Configured {name_lower}"
 
     def get_provider_config(self, name: str) -> dict[str, Any]:
@@ -166,6 +187,7 @@ class NotificationOutboxManager:
                 "port": getattr(p, "port", 587),
                 "user": getattr(p, "user", ""),
                 "from_addr": getattr(p, "from_addr", ""),
+                "from_name": getattr(p, "from_name", "NetGuard IDS"),
                 "to_addr": getattr(p, "to_addr", ""),
                 "use_tls": getattr(p, "use_tls", True),
                 "password_set": bool(getattr(p, "password", "")),
@@ -295,19 +317,37 @@ class NotificationOutboxManager:
             return 0
 
         now = time.time()
-        cur = self._conn.cursor()
-        ph = "%s" if _is_postgres() else "?"
-        cur.execute(
-            f"""
-            SELECT id, provider, recipient, subject, message_body, retry_count, max_retries
-            FROM notification_outbox
-            WHERE status = 'pending' AND next_retry_at <= {ph}
-            ORDER BY next_retry_at ASC LIMIT {ph}
-            """,
-            (now, max_items)
-        )
-        rows = [dict(r) for r in cur.fetchall()]
-        cur.close()
+        from storage.db import _sqlite_lock
+        with self._lock:
+            if not _is_postgres():
+                with _sqlite_lock:
+                    cur = self._conn.cursor()
+                    ph = "?"
+                    cur.execute(
+                        f"""
+                        SELECT id, provider, recipient, subject, message_body, retry_count, max_retries
+                        FROM notification_outbox
+                        WHERE status = 'pending' AND next_retry_at <= {ph}
+                        ORDER BY next_retry_at ASC LIMIT {ph}
+                        """,
+                        (now, max_items)
+                    )
+                    rows = [dict(r) for r in cur.fetchall()]
+                    cur.close()
+            else:
+                cur = self._conn.cursor()
+                ph = "%s"
+                cur.execute(
+                    f"""
+                    SELECT id, provider, recipient, subject, message_body, retry_count, max_retries
+                    FROM notification_outbox
+                    WHERE status = 'pending' AND next_retry_at <= {ph}
+                    ORDER BY next_retry_at ASC LIMIT {ph}
+                    """,
+                    (now, max_items)
+                )
+                rows = [dict(r) for r in cur.fetchall()]
+                cur.close()
 
         delivered = 0
         for r in rows:
@@ -352,7 +392,10 @@ class NotificationOutboxManager:
         set_parts = [f"{k} = {ph}" for k in kwargs.keys()]
         values = list(kwargs.values()) + [n_id]
         sql = f"UPDATE notification_outbox SET {', '.join(set_parts)} WHERE id = {ph}"
-        with self._lock:
+        from contextlib import nullcontext
+        from storage.db import _sqlite_lock
+        lock_ctx = nullcontext() if _is_postgres() else _sqlite_lock
+        with self._lock, lock_ctx:
             cur = self._conn.cursor()
             cur.execute(sql, values)
             self._conn.commit()
@@ -400,6 +443,7 @@ class NotificationOutboxManager:
                     user=custom_cfg.get("user", getattr(p, "user", "")),
                     password=custom_cfg.get("password") or getattr(p, "password", ""),
                     from_addr=custom_cfg.get("from_addr", getattr(p, "from_addr", "")),
+                    from_name=custom_cfg.get("from_name", getattr(p, "from_name", "NetGuard IDS")),
                     to_addr=custom_cfg.get("to_addr", getattr(p, "to_addr", "")),
                     use_tls=bool(custom_cfg.get("use_tls", getattr(p, "use_tls", True))),
                 )
@@ -437,10 +481,10 @@ class NotificationOutboxManager:
 _global_outbox_manager: NotificationOutboxManager | None = None
 
 
-def get_outbox_manager(conn=None) -> NotificationOutboxManager:
+def get_outbox_manager(conn=None, min_severity: str = "medium") -> NotificationOutboxManager:
     global _global_outbox_manager
     if _global_outbox_manager is None:
-        _global_outbox_manager = NotificationOutboxManager(conn=conn)
+        _global_outbox_manager = NotificationOutboxManager(conn=conn, min_severity=min_severity)
     elif conn is not None and _global_outbox_manager._conn is None:
         _global_outbox_manager.set_connection(conn)
     return _global_outbox_manager

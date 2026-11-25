@@ -110,7 +110,7 @@ def browser_env(tmp_path_factory):
     options.add_argument("--disable-dev-shm-usage")
     options.add_argument("--disable-gpu")
     options.add_argument("--window-size=1600,1050")
-    options.page_load_strategy = "eager"
+    options.page_load_strategy = "none"
     options.binary_location = "/usr/bin/chromium"
 
     service = Service(executable_path="/usr/bin/chromedriver")

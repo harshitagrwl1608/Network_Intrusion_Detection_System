@@ -19,13 +19,33 @@ let _calYear = new Date().getFullYear();
 let _calMonth = new Date().getMonth() + 1;
 let _calSelectedDay = null;
 let _calDayData = {};
+let _calDayAbortController = null;
+let _pollInFlight = false;
 let _currentCaseId = null;
 let _csrfToken = document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || "";
+
+async function fetchWithTimeout(url, options = {}, timeoutMs = 8000) {
+  const controller = new AbortController();
+  const callerSignal = options.signal;
+  if (callerSignal) {
+    if (callerSignal.aborted) {
+      controller.abort();
+    } else {
+      callerSignal.addEventListener("abort", () => controller.abort(), { once: true });
+    }
+  }
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...options, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 async function initCsrf() {
   if (_csrfToken) return;
   try {
-    const res = await fetch("/api/csrf-token");
+    const res = await fetchWithTimeout("/api/csrf-token");
     const data = await res.json();
     _csrfToken = data.csrf_token || "";
   } catch (e) {
@@ -103,7 +123,7 @@ function switchWorkspace(name) {
 // ── Rule Metadata Inventory & Dynamic Dropdown (Phase 3) ──
 async function loadRuleMetadata() {
   try {
-    const rules = await fetch("/api/rules").then(r => r.json());
+    const rules = await fetchWithTimeout("/api/rules").then(r => r.json());
     if (Array.isArray(rules)) {
       _rulesMetadataCache = rules;
       const select = document.getElementById("alert-rule-filter");
@@ -172,7 +192,7 @@ function initChart() {
 // ── Refresh Activity Chart ──
 async function loadChart() {
   try {
-    const data = await fetch("/api/chart").then(r => r.json());
+    const data = await fetchWithTimeout("/api/chart").then(r => r.json());
     if (activityChart && data.labels && data.datasets) {
       activityChart.data.labels = data.labels;
       activityChart.data.datasets = data.datasets;
@@ -186,7 +206,7 @@ async function loadChart() {
 // ── Fetch & render status KPIs ──
 async function loadStatus() {
   try {
-    const data = await fetch("/api/status").then(r => r.json());
+    const data = await fetchWithTimeout("/api/status").then(r => r.json());
     const level = data.threat_level || "clear";
     const label = level.charAt(0).toUpperCase() + level.slice(1);
     const dot   = document.getElementById("status-dot");
@@ -217,7 +237,7 @@ async function loadStatus() {
 // ── Plain language observations ──
 async function loadObservations() {
   try {
-    const data = await fetch("/api/observations").then(r => r.json());
+    const data = await fetchWithTimeout("/api/observations").then(r => r.json());
     const list = document.getElementById("observations-list");
     const count = document.getElementById("obs-count");
     if (count) count.textContent = data.length;
@@ -244,12 +264,13 @@ async function renderCalendar(year, month) {
   const container = document.getElementById("cal-days-container");
   if (container) container.innerHTML = '<div class="cal-loading">Loading…</div>';
   try {
-    const data = await fetch(`/api/alerts/calendar?year=${year}&month=${month}`).then(r => r.json());
+    const data = await fetchWithTimeout(`/api/alerts/calendar?year=${year}&month=${month}`).then(r => r.json());
     _calDayData = {};
     (data.days || []).forEach(d => { _calDayData[d.date_str] = d; });
     paintCalendarGrid(year, month);
   } catch (e) {
     console.error("Calendar fetch failed:", e);
+    if (container) container.innerHTML = '<div class="cal-loading">Calendar unavailable.</div>';
   }
 }
 
@@ -309,8 +330,14 @@ async function calSelectDay(dateStr) {
   if (badge) badge.textContent = "…";
   if (tbody) tbody.innerHTML = '<tr><td colspan="7" class="empty-state">Loading…</td></tr>';
 
+  if (_calDayAbortController) {
+    _calDayAbortController.abort();
+  }
+  _calDayAbortController = new AbortController();
+  const signal = _calDayAbortController.signal;
+
   try {
-    const data = await fetch(`/api/alerts/by-date?date=${dateStr}`).then(r => r.json());
+    const data = await fetchWithTimeout(`/api/alerts/by-date?date=${dateStr}`, { signal }, 10000).then(r => r.json());
     const alerts = data.alerts || [];
     if (badge) badge.textContent = data.total ?? alerts.length;
     if (!tbody) return;
@@ -330,7 +357,9 @@ async function calSelectDay(dateStr) {
       </tr>
     `).join("");
   } catch (e) {
-    if (tbody) tbody.innerHTML = '<tr><td colspan="7" class="empty-state">Failed to load.</td></tr>';
+    if (e && e.name === "AbortError" && _calSelectedDay !== dateStr) return;
+    if (badge) badge.textContent = "!";
+    if (tbody) tbody.innerHTML = '<tr><td colspan="7" class="empty-state">Timed out or failed to load.</td></tr>';
   }
 }
 
@@ -362,7 +391,7 @@ async function calLoadTodaySummary() {
   const today = new Date();
   const ds = `${today.getFullYear()}-${String(today.getMonth()+1).padStart(2,'0')}-${String(today.getDate()).padStart(2,'0')}`;
   try {
-    const dayData = await fetch(`/api/alerts/by-date?date=${ds}`).then(r => r.json());
+    const dayData = await fetchWithTimeout(`/api/alerts/by-date?date=${ds}`).then(r => r.json());
     const alerts = dayData.alerts || [];
     const high = alerts.filter(a => a.severity === "high").length;
     const totEl = document.getElementById("cal-stat-total");
@@ -392,7 +421,7 @@ function switchAlertsTab(tab) {
 
 async function loadLiveAlerts() {
   try {
-    const alerts = await fetch("/api/alerts?hours=1").then(r => r.json());
+    const alerts = await fetchWithTimeout("/api/alerts?hours=1").then(r => r.json());
     _alertsCache = Array.isArray(alerts) ? alerts : [];
     const badge = document.getElementById("alerts-badge");
     if (badge) badge.textContent = _alertsCache.length;
@@ -409,7 +438,7 @@ async function loadHistory(days) {
   document.querySelectorAll(".range-btn").forEach(b => b.classList.remove("active"));
   document.getElementById(`range-${days}`)?.classList.add("active");
   try {
-    const data = await fetch(`/api/alerts/history?days=${days}`).then(r => r.json());
+    const data = await fetchWithTimeout(`/api/alerts/history?days=${days}`).then(r => r.json());
     _alertsCache = Array.isArray(data.alerts) ? data.alerts : [];
     const badge = document.getElementById("alerts-badge");
     if (badge) badge.textContent = _alertsCache.length;
@@ -473,15 +502,25 @@ function renderFilteredAlerts() {
 }
 
 // ── Alert Investigation Modal & Correlated Flow Pivot ──
+function _formatRdnsLabel(rdns) {
+  if (!rdns) return "—";
+  if (rdns.status === "resolved" && rdns.hostname) return escapeHtml(rdns.hostname);
+  if (rdns.status === "pending") return '<span style="color:var(--text-muted);">Resolving…</span>';
+  return "—";
+}
+
 async function openInvestigation(alertId) {
   try {
-    const alert = await fetch(`/api/alerts/${alertId}`).then(r => r.json());
+    const alert = await fetchWithTimeout(`/api/alerts/${alertId}`).then(r => r.json());
     _currentModalAlert = alert;
 
     const overlay = document.getElementById("modal-overlay");
     const modal = document.getElementById("investigation-modal");
     if (overlay) overlay.classList.add("active");
     if (modal) modal.classList.add("open");
+
+    const geoParts = [alert.country, alert.city].filter(Boolean);
+    const geoText = geoParts.length ? `${alert.flag || ""} ${escapeHtml(geoParts.join(", "))}` : "Pending / Unknown";
 
     const meta = document.getElementById("modal-meta");
     if (meta) {
@@ -491,7 +530,40 @@ async function openInvestigation(alertId) {
         <div class="modal-meta-item"><span class="modal-meta-label">Severity:</span> <span class="severity-badge sev-${alert.severity}">${escapeHtml(alert.severity)}</span></div>
         <div class="modal-meta-item"><span class="modal-meta-label">Src IP:</span> <span class="ip-cell">${escapeHtml(alert.src_ip)}</span></div>
         <div class="modal-meta-item"><span class="modal-meta-label">Dst IP:</span> <span class="ip-cell">${escapeHtml(alert.dst_ip)}:${alert.dst_port || ""}</span></div>
+        <div class="modal-meta-item"><span class="modal-meta-label">Origin:</span> <span id="modal-geo-val">${geoText}</span></div>
+        <div class="modal-meta-item"><span class="modal-meta-label">Src rDNS:</span> <span id="modal-src-rdns" class="mono-val">${_formatRdnsLabel(alert.src_rdns)}</span></div>
+        <div class="modal-meta-item"><span class="modal-meta-label">Dst rDNS:</span> <span id="modal-dst-rdns" class="mono-val">${_formatRdnsLabel(alert.dst_rdns)}</span></div>
       `;
+    }
+
+    // Background rDNS enrichment while analyst reads / takes notes
+    const pendingIps = [];
+    if (alert.src_ip && alert.src_rdns?.status === "pending") pendingIps.push(alert.src_ip);
+    if (alert.dst_ip && alert.dst_rdns?.status === "pending" && alert.dst_ip !== alert.src_ip) pendingIps.push(alert.dst_ip);
+    if (pendingIps.length > 0) {
+      Promise.allSettled(
+        pendingIps.map(ip =>
+          fetchWithTimeout(`/api/dns/reverse?ip=${encodeURIComponent(ip)}`, {}, 4000)
+            .then(r => r.json())
+            .then(data => [ip, data.hostname || "—"])
+        )
+      ).then(outcomes => {
+        if (!_currentModalAlert || _currentModalAlert.id !== alertId) return;
+        const resolved = {};
+        outcomes.forEach(o => {
+          if (o.status === "fulfilled" && Array.isArray(o.value)) {
+            resolved[o.value[0]] = o.value[1];
+          }
+        });
+        const srcEl = document.getElementById("modal-src-rdns");
+        const dstEl = document.getElementById("modal-dst-rdns");
+        if (srcEl && alert.src_ip && alert.src_rdns?.status === "pending") {
+          srcEl.textContent = resolved[alert.src_ip] || "—";
+        }
+        if (dstEl && alert.dst_ip && alert.dst_rdns?.status === "pending") {
+          dstEl.textContent = resolved[alert.dst_ip] || "—";
+        }
+      });
     }
 
     const exp = document.getElementById("modal-explanation");
@@ -558,7 +630,7 @@ async function submitFeedback(classification) {
   if (!_currentModalAlert) return;
   const note = document.getElementById("analyst-note")?.value || "";
   try {
-    const res = await fetch("/api/feedback/reclassify", {
+    const res = await fetchWithTimeout("/api/feedback/reclassify", {
       method: "POST",
       headers: getAuthHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify({
@@ -602,7 +674,7 @@ async function loadRecentAlerts() {
   const tbody = document.getElementById("recent-alerts-tbody");
   if (!tbody) return;
   try {
-    const alerts = await fetch("/api/alerts?hours=24").then(r => r.json());
+    const alerts = await fetchWithTimeout("/api/alerts?hours=24").then(r => r.json());
     if (!Array.isArray(alerts)) return;
 
     let crit = 0, high = 0, med = 0, low = 0;
@@ -763,7 +835,7 @@ async function loadTraffic(page = 1) {
   if (tbody) tbody.innerHTML = `<tr><td colspan="10" class="empty-state">Loading network flow records…</td></tr>`;
 
   try {
-    const data = await fetch(`/api/traffic?${params.toString()}`).then(r => r.json());
+    const data = await fetchWithTimeout(`/api/traffic?${params.toString()}`).then(r => r.json());
     if (data.error) {
       if (tbody) tbody.innerHTML = `<tr><td colspan="10" class="empty-state" style="color:#f87171;">Query error: ${escapeHtml(data.error)}</td></tr>`;
       showToast(`Traffic query error: ${data.error}`, "error");
@@ -794,7 +866,7 @@ async function loadTraffic(page = 1) {
     });
 
     if (unknownIps.size > 0) {
-      fetch("/api/dns/reverse", {
+      fetchWithTimeout("/api/dns/reverse", {
         method: "POST",
         headers: getAuthHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({ ips: Array.from(unknownIps) }),
@@ -1020,7 +1092,7 @@ async function generateAssistantKql() {
   const outBox = document.getElementById("qa-kql-output");
 
   try {
-    const res = await fetch("/api/traffic/assistant", {
+    const res = await fetchWithTimeout("/api/traffic/assistant", {
       method: "POST",
       headers: getAuthHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify({ intent }),
@@ -1067,7 +1139,7 @@ async function openFlowDrawer(flowId) {
   if (body) body.innerHTML = '<div class="loading-state">Loading session details…</div>';
 
   try {
-    const data = await fetch(`/api/traffic/${flowId}`).then(r => r.json());
+    const data = await fetchWithTimeout(`/api/traffic/${flowId}`).then(r => r.json());
     if (data.error) throw new Error(data.error);
     const f = data.flow || {};
     const alerts = data.alerts || [];
@@ -1144,7 +1216,7 @@ function openSaveSearchModal() {
   const search = document.getElementById("traffic-search-input")?.value || "";
   const port = document.getElementById("traffic-port-filter")?.value || "";
   const proto = document.getElementById("traffic-proto-filter")?.value || "";
-  fetch("/api/saved-searches", {
+  fetchWithTimeout("/api/saved-searches", {
     method: "POST",
     headers: getAuthHeaders({ "Content-Type": "application/json" }),
     body: JSON.stringify({ name: name, query: { search, port, protocol: proto } }),
@@ -1202,7 +1274,7 @@ async function executeCustomHunt() {
 
   try {
     const params = new URLSearchParams({ type, q: query, hours });
-    const data = await fetch(`/api/hunting/search?${params.toString()}`).then(r => r.json());
+    const data = await fetchWithTimeout(`/api/hunting/search?${params.toString()}`).then(r => r.json());
 
     if (data.error) {
       if (tbody) tbody.innerHTML = `<tr><td colspan="7" class="empty-state" style="color:#f87171;">Hunt search error: ${escapeHtml(data.error)}</td></tr>`;
@@ -1347,7 +1419,7 @@ function startPcapJobPolling(jobId) {
     }
 
     try {
-      const res = await fetch(`/api/pcap/jobs/${jobId}`).then(r => r.json());
+      const res = await fetchWithTimeout(`/api/pcap/jobs/${jobId}`).then(r => r.json());
       const job = res.job || res;
       if (job && job.status) {
         loadPcapJobs();
@@ -1367,7 +1439,7 @@ function startPcapJobPolling(jobId) {
 
 async function loadPcapJobs() {
   try {
-    const jobs = await fetch("/api/pcap/jobs").then(r => r.json());
+    const jobs = await fetchWithTimeout("/api/pcap/jobs").then(r => r.json());
     const tbody = document.getElementById("pcap-jobs-tbody");
     if (!tbody) return;
     if (!jobs.length) {
@@ -1426,7 +1498,7 @@ async function submitNewCase() {
   window._pendingCaseAlertIds = [];
 
   try {
-    const res = await fetch("/api/cases", {
+    const res = await fetchWithTimeout("/api/cases", {
       method: "POST",
       headers: getAuthHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify({
@@ -1452,7 +1524,7 @@ async function submitNewCase() {
 
 async function loadCases() {
   try {
-    const cases = await fetch("/api/cases").then(r => r.json());
+    const cases = await fetchWithTimeout("/api/cases").then(r => r.json());
     const cols = { open: [], investigating: [], resolved: [], closed: [] };
     cases.forEach(c => {
       const st = (c.status || "open").toLowerCase();
@@ -1511,7 +1583,7 @@ function viewCaseDetail(caseId) {
   if (alertsTbody) alertsTbody.innerHTML = `<tr><td colspan="6" class="empty-state">Loading linked alerts…</td></tr>`;
   if (notesList) notesList.innerHTML = `<div style="font-size:0.75rem;color:var(--text-muted);padding:8px 0;">Loading activity notes…</div>`;
 
-  fetch(`/api/cases/${caseId}`).then(r => r.json()).then(data => {
+  fetchWithTimeout(`/api/cases/${caseId}`).then(r => r.json()).then(data => {
     if (data.error) {
       showToast(data.error, "error");
       closeCaseDetailModal();
@@ -1589,7 +1661,7 @@ async function updateCaseAssignee() {
   if (!_currentCaseId) return;
   const assignee = document.getElementById("cd-assignee-input")?.value?.trim() || "";
   try {
-    const res = await fetch(`/api/cases/${_currentCaseId}`, {
+    const res = await fetchWithTimeout(`/api/cases/${_currentCaseId}`, {
       method: "PATCH",
       headers: getAuthHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify({ assigned_to: assignee }),
@@ -1608,7 +1680,7 @@ async function updateCaseAssignee() {
 async function updateCaseStatus(newStatus) {
   if (!_currentCaseId || !newStatus) return;
   try {
-    const res = await fetch(`/api/cases/${_currentCaseId}`, {
+    const res = await fetchWithTimeout(`/api/cases/${_currentCaseId}`, {
       method: "PATCH",
       headers: getAuthHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify({ status: newStatus }),
@@ -1629,7 +1701,7 @@ async function updateCaseStatus(newStatus) {
 async function updateCaseSeverity(newSev) {
   if (!_currentCaseId || !newSev) return;
   try {
-    const res = await fetch(`/api/cases/${_currentCaseId}`, {
+    const res = await fetchWithTimeout(`/api/cases/${_currentCaseId}`, {
       method: "PATCH",
       headers: getAuthHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify({ severity: newSev }),
@@ -1660,7 +1732,7 @@ async function submitCaseNote() {
   }
 
   try {
-    const res = await fetch(`/api/cases/${_currentCaseId}/notes`, {
+    const res = await fetchWithTimeout(`/api/cases/${_currentCaseId}/notes`, {
       method: "POST",
       headers: getAuthHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify({ note, author: "SOC Analyst" }),
@@ -1669,7 +1741,7 @@ async function submitCaseNote() {
     if (res.status === "ok") {
       showToast("Note added to incident log", "success");
       if (input) input.value = "";
-      const data = await fetch(`/api/cases/${_currentCaseId}`).then(r => r.json());
+      const data = await fetchWithTimeout(`/api/cases/${_currentCaseId}`).then(r => r.json());
       const notesList = document.getElementById("cd-notes-list");
       renderCaseNotes(notesList, data.notes || []);
     } else {
@@ -1682,7 +1754,7 @@ async function submitCaseNote() {
 
 function exportCurrentCaseReport() {
   if (!_currentCaseId) return;
-  fetch(`/api/cases/${_currentCaseId}`).then(r => r.json()).then(data => {
+  fetchWithTimeout(`/api/cases/${_currentCaseId}`).then(r => r.json()).then(data => {
     const c = data.case || {};
     const alerts = data.alerts || [];
     const notes = data.notes || [];
@@ -1761,7 +1833,7 @@ function triggerReportDownload() {
 // ── Network Devices (Phase 3) ──
 async function loadDevices() {
   try {
-    const devices = await fetch("/api/devices").then(r => r.json());
+    const devices = await fetchWithTimeout("/api/devices").then(r => r.json());
     const tbody = document.getElementById("devices-tbody");
     const badge = document.getElementById("devices-badge");
     const dc = document.getElementById("device-count");
@@ -1796,8 +1868,8 @@ async function loadDevices() {
 async function loadRuleHealth() {
   try {
     const [statsRes, rulesRes] = await Promise.all([
-      fetch("/api/feedback/stats").then(r => r.json()),
-      fetch("/api/rules").then(r => r.json()),
+      fetchWithTimeout("/api/feedback/stats").then(r => r.json()),
+      fetchWithTimeout("/api/rules").then(r => r.json()),
     ]);
     const stats = statsRes.stats || {};
     const rules = Array.isArray(rulesRes) ? rulesRes : [];
@@ -1879,13 +1951,14 @@ function applySmtpPreset(preset) {
 
 async function loadNotificationConfig() {
   try {
-    const configs = await fetch("/api/notifications/config").then(r => r.json());
+    const configs = await fetchWithTimeout("/api/notifications/config").then(r => r.json());
     if (configs.email) {
       const e = configs.email;
       if (e.host && document.getElementById("cfg-smtp-host")) document.getElementById("cfg-smtp-host").value = e.host;
       if (e.port && document.getElementById("cfg-smtp-port")) document.getElementById("cfg-smtp-port").value = e.port;
       if (e.user && document.getElementById("cfg-smtp-user")) document.getElementById("cfg-smtp-user").value = e.user;
       if (e.from_addr && document.getElementById("cfg-smtp-from")) document.getElementById("cfg-smtp-from").value = e.from_addr;
+      if (e.from_name != null && document.getElementById("cfg-smtp-from-name")) document.getElementById("cfg-smtp-from-name").value = e.from_name;
       if (e.to_addr && document.getElementById("cfg-smtp-to")) document.getElementById("cfg-smtp-to").value = e.to_addr;
     }
     if (configs.telegram) {
@@ -1916,6 +1989,7 @@ async function saveNotificationProvider(provider) {
       port: parseInt(document.getElementById("cfg-smtp-port")?.value || 587, 10),
       user: document.getElementById("cfg-smtp-user")?.value?.trim() || "",
       from_addr: document.getElementById("cfg-smtp-from")?.value?.trim() || "",
+      from_name: document.getElementById("cfg-smtp-from-name")?.value?.trim() || "NetGuard IDS",
       to_addr: document.getElementById("cfg-smtp-to")?.value?.trim() || "",
       use_tls: true,
     };
@@ -1944,7 +2018,7 @@ async function saveNotificationProvider(provider) {
   }
 
   try {
-    const res = await fetch("/api/notifications/config", {
+    const res = await fetchWithTimeout("/api/notifications/config", {
       method: "POST",
       headers: getAuthHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify({ provider, config: cfg }),
@@ -1973,6 +2047,7 @@ async function testNotificationProvider(provider) {
       port: parseInt(document.getElementById("cfg-smtp-port")?.value || 587, 10),
       user: document.getElementById("cfg-smtp-user")?.value?.trim() || "",
       from_addr: document.getElementById("cfg-smtp-from")?.value?.trim() || "",
+      from_name: document.getElementById("cfg-smtp-from-name")?.value?.trim() || "NetGuard IDS",
       to_addr: recipient,
       use_tls: true,
     };
@@ -2002,7 +2077,7 @@ async function testNotificationProvider(provider) {
   showToast(`Dispatching diagnostic test for ${provider.toUpperCase()}…`, "info");
 
   try {
-    const res = await fetch("/api/notifications/test", {
+    const res = await fetchWithTimeout("/api/notifications/test", {
       method: "POST",
       headers: getAuthHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify({ provider, custom_cfg: customCfg, recipient }),
@@ -2021,7 +2096,7 @@ async function testNotificationProvider(provider) {
 async function loadSettings() {
   // 1. Providers
   try {
-    const provs = await fetch("/api/notifications/providers").then(r => r.json());
+    const provs = await fetchWithTimeout("/api/notifications/providers").then(r => r.json());
     const grid = document.getElementById("providers-status-grid");
     if (grid) {
       grid.innerHTML = Object.entries(provs).map(([name, p]) => `
@@ -2038,7 +2113,7 @@ async function loadSettings() {
 
   // 2. Telemetry
   try {
-    const sys = await fetch("/api/system/metrics").then(r => r.json());
+    const sys = await fetchWithTimeout("/api/system/metrics").then(r => r.json());
     const box = document.getElementById("system-telemetry-box");
     if (box) {
       box.innerHTML = `
@@ -2052,7 +2127,7 @@ async function loadSettings() {
 
   // 3. Audit trail
   try {
-    const logs = await fetch("/api/audit-log?limit=20").then(r => r.json());
+    const logs = await fetchWithTimeout("/api/audit-log?limit=20").then(r => r.json());
     const tbody = document.getElementById("audit-log-tbody");
     if (tbody) {
       if (!logs.length) tbody.innerHTML = `<tr><td colspan="5" class="empty-state">No audit entries.</td></tr>`;
@@ -2073,7 +2148,7 @@ async function loadSettings() {
 
 async function sendTestNotification() {
   try {
-    const res = await fetch("/api/notifications/test", {
+    const res = await fetchWithTimeout("/api/notifications/test", {
       method: "POST",
       headers: getAuthHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify({ provider: "webhook" }),
@@ -2087,9 +2162,9 @@ async function sendTestNotification() {
 
 async function toggleBaselineQuarantine() {
   try {
-    const status = await fetch("/api/baselines").then(r => r.json());
+    const status = await fetchWithTimeout("/api/baselines").then(r => r.json());
     const target = !(status.quarantine_active ?? false);
-    const res = await fetch("/api/baselines/quarantine", {
+    const res = await fetchWithTimeout("/api/baselines/quarantine", {
       method: "POST",
       headers: getAuthHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify({ quarantine: target }),
@@ -2193,10 +2268,18 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   }
 
-  // Periodic polling for non-SSE panels
-  setInterval(() => {
-    loadStatus();
-    loadObservations();
-    loadChart();
+  // Periodic polling for non-SSE panels (guarded against overlapping slow requests)
+  setInterval(async () => {
+    if (_pollInFlight) return;
+    _pollInFlight = true;
+    try {
+      await Promise.allSettled([
+        loadStatus(),
+        loadObservations(),
+        loadChart(),
+      ]);
+    } finally {
+      _pollInFlight = false;
+    }
   }, 30000);
 });

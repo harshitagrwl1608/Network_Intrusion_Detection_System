@@ -17,10 +17,9 @@ from typing import Any
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 import config
+from storage.db import _sqlite_lock
 
 logger = logging.getLogger(__name__)
-
-_sqlite_lock = threading.Lock()
 
 # ---------------------------------------------------------------------------
 # SQLite Schemas

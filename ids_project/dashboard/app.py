@@ -29,6 +29,7 @@ import io
 import struct
 import secrets
 import hmac
+from collections import OrderedDict
 
 # Allow imports from project root
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
@@ -72,18 +73,29 @@ _is_production_config = not (
 )
 
 if not _configured_secret_key:
-    if _is_production_config:
-        # Fail closed: require explicit key in production / non-debug operation
-        import warnings
-        warnings.warn(
-            "NETGUARD_SECRET_KEY is not set. Session cookies will be signed with an ephemeral key. "
-            "Sessions will NOT persist across restarts or multiple workers. "
-            "Set NETGUARD_SECRET_KEY for production deployments.",
-            RuntimeWarning,
-            stacklevel=1,
+    _is_pytest = "PYTEST_CURRENT_TEST" in os.environ
+    if _is_production_config and not _is_pytest:
+        _secret_file = os.path.join(
+            os.path.dirname(os.path.dirname(__file__)), "storage", ".dashboard_secret_key"
         )
-    # Use ephemeral random key (safe for single-process dev/test, not production multi-worker)
-    _configured_secret_key = secrets.token_hex(32)
+        try:
+            if os.path.exists(_secret_file):
+                with open(_secret_file, "r", encoding="utf-8") as sf:
+                    loaded_key = sf.read().strip()
+                if len(loaded_key) >= 32:
+                    _configured_secret_key = loaded_key
+            if not _configured_secret_key:
+                _configured_secret_key = secrets.token_hex(32)
+                os.makedirs(os.path.dirname(_secret_file), exist_ok=True)
+                fd = os.open(_secret_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+                try:
+                    os.write(fd, _configured_secret_key.encode("utf-8"))
+                finally:
+                    os.close(fd)
+        except Exception:
+            _configured_secret_key = secrets.token_hex(32)
+    else:
+        _configured_secret_key = secrets.token_hex(32)
 
 app.secret_key = _configured_secret_key
 app.config.update(
@@ -98,7 +110,7 @@ if os.environ.get("NETGUARD_HTTPS", "false").lower() == "true":
     app.config["SESSION_COOKIE_SECURE"] = True
 
 _baseline_engine = BaselineEngine()
-_outbox_manager = NotificationOutboxManager()
+_outbox_manager = NotificationOutboxManager(min_severity="medium")
 _offline_analyzer = None
 _app_start_time = time.time()
 _baseline_collector: BaselineCollector | None = None
@@ -201,11 +213,20 @@ def get_baseline_collector():
 #      if 100 alerts hit the same IP, only 1 API call is made.
 # ---------------------------------------------------------------------------
 
-_GEO_CACHE: dict[str, dict] = {}   # ip → {country, country_code, city}
+_GEO_CACHE: OrderedDict[str, dict] = OrderedDict()   # ip → {country, country_code, city}
+_GEO_NEG_CACHE: OrderedDict[str, float] = OrderedDict()  # ip → expiry monotonic timestamp for failed lookups
+_GEO_PENDING: set[str] = set()
 _GEO_LOCK   = threading.Lock()
 _GEO_CALLS_THIS_MINUTE = 0
 _GEO_MINUTE_RESET      = time.time()
 _GEO_RATE_LIMIT        = 40        # conservative margin below ip-api.com's 45/min
+_GEO_NEG_TTL_S         = 300.0     # cache failed/timed-out lookups for 5 min
+_GEO_MAX_PENDING       = 500
+_GEO_MAX_CACHE_SIZE    = 4096
+_GEO_MAX_NEG_SIZE      = 2048
+_GEO_EXECUTOR          = None
+_GEO_MMDB_READER       = None
+_GEO_MMDB_CHECKED      = False
 
 # RFC-1918 / special ranges with human-readable labels
 # Order matters — more specific ranges before broader ones
@@ -239,11 +260,99 @@ def _classify_local(ip: str) -> dict | None:
     return None  # public IP — caller should hit the external API
 
 
+def _cache_geo_put(ip: str, geo: dict) -> None:
+    """Insert into bounded LRU _GEO_CACHE (caller must hold _GEO_LOCK)."""
+    _GEO_CACHE[ip] = geo
+    _GEO_CACHE.move_to_end(ip)
+    while len(_GEO_CACHE) > _GEO_MAX_CACHE_SIZE:
+        _GEO_CACHE.popitem(last=False)
+
+
+def _cache_neg_put(ip: str, expiry: float) -> None:
+    """Insert into bounded LRU _GEO_NEG_CACHE (caller must hold _GEO_LOCK)."""
+    _GEO_NEG_CACHE[ip] = expiry
+    _GEO_NEG_CACHE.move_to_end(ip)
+    while len(_GEO_NEG_CACHE) > _GEO_MAX_NEG_SIZE:
+        _GEO_NEG_CACHE.popitem(last=False)
+
+
+def _mmdb_lookup(ip: str) -> dict | None:
+    """Optional offline MaxMind GeoLite2 .mmdb lookup when geoip2 and MMDB file are configured."""
+    global _GEO_MMDB_READER, _GEO_MMDB_CHECKED
+    mmdb_path = getattr(config, "GEOIP_MMDB_PATH", None) or os.environ.get("GEOIP_MMDB_PATH")
+    if not mmdb_path:
+        return None
+    if not _GEO_MMDB_CHECKED:
+        _GEO_MMDB_CHECKED = True
+        try:
+            if os.path.exists(mmdb_path):
+                import geoip2.database
+                _GEO_MMDB_READER = geoip2.database.Reader(mmdb_path)
+        except Exception:
+            _GEO_MMDB_READER = None
+    if _GEO_MMDB_READER is None:
+        return None
+    try:
+        resp = _GEO_MMDB_READER.city(ip)
+        return {
+            "country": resp.country.name or "",
+            "country_code": resp.country.iso_code or "",
+            "city": resp.city.name or "",
+        }
+    except Exception:
+        return None
+
+
+def _warm_geo_cache_from_db(conn) -> None:
+    """Pre-populate in-memory GeoIP cache from persisted system_settings and enriched alerts."""
+    loaded: dict[str, dict] = {}
+    try:
+        from storage.forensics_db import get_system_setting
+        saved = get_system_setting(conn, "geoip_cache", default={})
+        if isinstance(saved, dict):
+            for ip, g in list(saved.items())[:2000]:
+                if isinstance(g, dict) and g.get("country"):
+                    loaded[ip] = {
+                        "country": str(g.get("country", "")),
+                        "country_code": str(g.get("country_code", "")),
+                        "city": str(g.get("city", "")),
+                    }
+    except Exception:
+        pass
+
+    try:
+        from storage.db import _sqlite_lock
+        with _sqlite_lock:
+            cur = conn.cursor()
+            cur.execute(
+                "SELECT DISTINCT src_ip, country, country_code, city FROM alerts "
+                "WHERE country IS NOT NULL AND country != '' AND country_code != 'LCL' LIMIT 2000"
+            )
+            for row in cur.fetchall():
+                ip = row[0]
+                if ip and ip not in loaded:
+                    loaded[ip] = {
+                        "country": row[1] or "",
+                        "country_code": row[2] or "",
+                        "city": row[3] or "",
+                    }
+            cur.close()
+    except Exception:
+        pass
+
+    if loaded:
+        with _GEO_LOCK:
+            for ip, g in loaded.items():
+                if ip not in _GEO_CACHE:
+                    _cache_geo_put(ip, g)
+
+
 def _geo_lookup(ip: str) -> dict | None:
     """
     Look up origin context for any IP — private or public.
     - Private/local IPs: classified instantly from _LOCAL_NETS, no API call.
-    - Public IPs: looked up via ip-api.com, cached forever after first hit.
+    - Optional offline .mmdb: checked next with zero outbound network traffic.
+    - Public IPs: looked up via ip-api.com, LRU-cached on hit, negative-cached on failure.
     - Rate limit: stops at _GEO_RATE_LIMIT calls/min; returns None gracefully.
     """
     global _GEO_CALLS_THIS_MINUTE, _GEO_MINUTE_RESET
@@ -253,13 +362,25 @@ def _geo_lookup(ip: str) -> dict | None:
     if local is not None:
         return local  # instant, free, always works — no rate limit consumed
 
-    # ── Public IP — check cache first ──
+    # ── Public IP — check positive and negative caches first ──
+    now = time.time()
     with _GEO_LOCK:
         if ip in _GEO_CACHE:
+            _GEO_CACHE.move_to_end(ip)
             return _GEO_CACHE[ip]
+        neg_exp = _GEO_NEG_CACHE.get(ip)
+        if neg_exp is not None:
+            if neg_exp > now:
+                _GEO_NEG_CACHE.move_to_end(ip)
+                return None
+            _GEO_NEG_CACHE.pop(ip, None)
+
+        mmdb_geo = _mmdb_lookup(ip)
+        if mmdb_geo is not None:
+            _cache_geo_put(ip, mmdb_geo)
+            return mmdb_geo
 
         # Rate-limit guard: reset counter each minute
-        now = time.time()
         if now - _GEO_MINUTE_RESET >= 60:
             _GEO_CALLS_THIS_MINUTE = 0
             _GEO_MINUTE_RESET = now
@@ -288,29 +409,111 @@ def _geo_lookup(ip: str) -> dict | None:
         logger.debug(f"GeoIP lookup failed for {ip}: {e}")
         geo = None
 
-    if geo is not None:
-        with _GEO_LOCK:
-            _GEO_CACHE[ip] = geo
+    with _GEO_LOCK:
+        if geo is not None:
+            _cache_geo_put(ip, geo)
+            _GEO_NEG_CACHE.pop(ip, None)
+        else:
+            _cache_neg_put(ip, time.time() + _GEO_NEG_TTL_S)
     return geo
+
+
+def _get_geo_executor():
+    global _GEO_EXECUTOR
+    if _GEO_EXECUTOR is None:
+        from concurrent.futures import ThreadPoolExecutor
+        _GEO_EXECUTOR = ThreadPoolExecutor(max_workers=2, thread_name_prefix="geoip-worker")
+    return _GEO_EXECUTOR
+
+
+def _geo_worker_task(ip: str, sqlite_path: str | None) -> None:
+    """Resolve GeoIP in the background and backfill alerts + persistent geoip_cache in SQLite."""
+    try:
+        geo = _geo_lookup(ip)
+        if geo and geo.get("country") and not _is_postgres() and sqlite_path:
+            try:
+                from storage.db import _sqlite_lock
+                from storage.forensics_db import save_system_setting
+                conn = get_connection(db_path=sqlite_path)
+                try:
+                    with _sqlite_lock:
+                        cur = conn.cursor()
+                        cur.execute(
+                            "UPDATE alerts SET country = ?, country_code = ?, city = ? "
+                            "WHERE src_ip = ? AND (country IS NULL OR country = '')",
+                            (geo["country"], geo["country_code"], geo["city"], ip),
+                        )
+                        conn.commit()
+                        cur.close()
+                    with _GEO_LOCK:
+                        snapshot = {
+                            k: v for k, v in list(_GEO_CACHE.items())[-1000:]
+                            if v.get("country") and v.get("country_code") != "LCL"
+                        }
+                    save_system_setting(conn, "geoip_cache", snapshot)
+                finally:
+                    conn.close()
+            except Exception as db_exc:
+                logger.debug(f"GeoIP backfill skipped for {ip}: {db_exc}")
+    finally:
+        with _GEO_LOCK:
+            _GEO_PENDING.discard(ip)
+
+
+def _geo_lookup_cached(ip: str) -> dict | None:
+    """
+    Strictly non-blocking GeoIP lookup for HTTP request handlers.
+    Returns local classification, offline MMDB hit, or cached GeoIP immediately;
+    if uncached, schedules a background lookup and returns None without blocking.
+    """
+    if not ip:
+        return None
+    local = _classify_local(ip)
+    if local is not None:
+        return local
+
+    now = time.time()
+    with _GEO_LOCK:
+        if ip in _GEO_CACHE:
+            _GEO_CACHE.move_to_end(ip)
+            return _GEO_CACHE[ip]
+        neg_exp = _GEO_NEG_CACHE.get(ip)
+        if neg_exp is not None:
+            if neg_exp > now:
+                _GEO_NEG_CACHE.move_to_end(ip)
+                return None
+            _GEO_NEG_CACHE.pop(ip, None)
+        mmdb_geo = _mmdb_lookup(ip)
+        if mmdb_geo is not None:
+            _cache_geo_put(ip, mmdb_geo)
+            return mmdb_geo
+        if ip in _GEO_PENDING or len(_GEO_PENDING) >= _GEO_MAX_PENDING:
+            return None
+        _GEO_PENDING.add(ip)
+
+    try:
+        sqlite_path = None if _is_postgres() else getattr(config, "SQLITE_PATH", None)
+        _get_geo_executor().submit(_geo_worker_task, ip, sqlite_path)
+    except Exception:
+        with _GEO_LOCK:
+            _GEO_PENDING.discard(ip)
+    return None
 
 
 def _enrich_alerts_with_geo(alerts: list[dict]) -> list[dict]:
     """
-    Enrich a list of alert dicts with GeoIP.
-    • Groups alerts by unique src_ip → only one API call per unique IP.
-    • Skips alerts that already have country data stored in the DB.
-    • Returns the same list, mutated in-place for efficiency.
+    Non-blocking GeoIP enrichment for alert lists.
+    • Uses local classification and cached GeoIP immediately.
+    • Schedules uncached public IPs in the background so API responses never stall.
     """
-    # Collect IPs that still need lookup (not yet in DB column)
     ips_to_lookup = {
         a["src_ip"]
         for a in alerts
         if a.get("src_ip") and not a.get("country")
     }
-    # One lookup per unique IP
     geo_map: dict[str, dict | None] = {}
     for ip in ips_to_lookup:
-        geo_map[ip] = _geo_lookup(ip)
+        geo_map[ip] = _geo_lookup_cached(ip)
 
     # Attach results to every alert with that IP
     for a in alerts:
@@ -392,19 +595,49 @@ def _mac_to_vendor(mac: str) -> str:
 
 
 # ---------------------------------------------------------------------------
-# DB connection (re-used across requests — safe for SQLite with check_same_thread=False)
+# DB connection (per-thread for SQLite WAL concurrency; _db_conn kept for test compatibility)
 # ---------------------------------------------------------------------------
 _db_conn = None
+_db_epoch = 0
+_db_init_lock = threading.Lock()
+_db_thread_local = threading.local()
 
 def get_db():
-    global _db_conn
-    if _db_conn is None:
-        _db_conn = get_connection()
-        init_db(_db_conn)
-        register_alert_persistence_hook(on_alert_persisted)
-        _outbox_manager.set_connection(_db_conn)
-        _baseline_engine.set_connection(_db_conn)
-    return _db_conn
+    global _db_conn, _db_epoch
+    with _db_init_lock:
+        if _db_conn is None:
+            _db_epoch += 1
+            _db_conn = get_connection()
+            init_db(_db_conn)
+            register_alert_persistence_hook(on_alert_persisted)
+            _outbox_manager.set_connection(_db_conn)
+            _baseline_engine.set_connection(_db_conn)
+            _warm_geo_cache_from_db(_db_conn)
+            _db_thread_local.conn = _db_conn
+            _db_thread_local.epoch = _db_epoch
+            _db_thread_local.path = getattr(config, "SQLITE_PATH", None)
+            return _db_conn
+        current_epoch = _db_epoch
+
+    if _is_postgres():
+        return _db_conn
+
+    current_path = getattr(config, "SQLITE_PATH", None)
+    tl_conn = getattr(_db_thread_local, "conn", None)
+    tl_epoch = getattr(_db_thread_local, "epoch", None)
+    tl_path = getattr(_db_thread_local, "path", None)
+
+    if tl_conn is None or tl_epoch != current_epoch or tl_path != current_path:
+        if tl_conn is not None and tl_conn is not _db_conn:
+            try:
+                tl_conn.close()
+            except Exception:
+                pass
+        tl_conn = get_connection()
+        _db_thread_local.conn = tl_conn
+        _db_thread_local.epoch = current_epoch
+        _db_thread_local.path = current_path
+    return tl_conn
 
 
 def _is_postgres() -> bool:
@@ -468,11 +701,6 @@ def api_status():
             sev_counts[s] += 1
 
     active_rules = len(RULE_METADATA)
-    try:
-        from engine.rules import RuleEngine
-        active_rules = len(RuleEngine(None, set(), config).rules)
-    except Exception:
-        pass
 
     return jsonify({
         "threat_level": threat_level,
@@ -609,23 +837,33 @@ def api_stream():
     Replaces the 30-second JS polling interval.
     Each event is a JSON-encoded alert dict, identical to /api/alerts items.
     """
-    db = get_db()
-
     def event_stream():
+        db = get_db()
         last_id = _get_latest_alert_id(db)
-        while True:
-            time.sleep(2)  # poll DB every 2s — negligible load
-            new_alerts = _get_alerts_since_id(db, last_id)
-            for alert in new_alerts:
-                last_id = alert["id"]
-                alert["time_str"] = time.strftime("%H:%M:%S", time.localtime(alert.get("timestamp", 0)))
-                # Enrich with GeoIP inline (cache means this is usually free)
-                geo = _geo_lookup(alert.get("src_ip", "") or "")
-                if geo:
-                    alert.update(geo)
-                alert["flag"] = _country_flag(alert.get("country_code", ""))
-                payload = json.dumps(alert)
-                yield f"data: {payload}\n\n"
+        ticks = 0
+        try:
+            while True:
+                time.sleep(2)  # poll DB every 2s — negligible load
+                ticks += 1
+                new_alerts = _get_alerts_since_id(db, last_id)
+                if new_alerts:
+                    ticks = 0
+                    for alert in new_alerts:
+                        last_id = alert["id"]
+                        alert["time_str"] = time.strftime("%H:%M:%S", time.localtime(alert.get("timestamp", 0)))
+                        # Enrich with non-blocking GeoIP (never stalls SSE stream)
+                        if not alert.get("country"):
+                            geo = _geo_lookup_cached(alert.get("src_ip", "") or "")
+                            if geo:
+                                alert.update(geo)
+                        alert["flag"] = _country_flag(alert.get("country_code", ""))
+                        payload = json.dumps(alert)
+                        yield f"data: {payload}\n\n"
+                elif ticks >= 8:
+                    ticks = 0
+                    yield ": keepalive\n\n"
+        except (GeneratorExit, BrokenPipeError, ConnectionResetError):
+            return
 
     return Response(
         stream_with_context(event_stream()),
@@ -880,8 +1118,27 @@ def api_alert_detail(alert_id: int):
         ),
     }
     alert["explanation"] = explanations.get(alert.get("rule_name", ""), "No explanation available.")
-    # Attach GeoIP flag for the modal
+
+    # Non-blocking GeoIP + Reverse DNS (PTR) enrichment for investigation modal
+    src_ip = alert.get("src_ip") or ""
+    dst_ip = alert.get("dst_ip") or ""
+    if not alert.get("country") and src_ip:
+        geo = _geo_lookup_cached(src_ip)
+        if geo:
+            alert["country"] = geo.get("country", "")
+            alert["country_code"] = geo.get("country_code", "")
+            alert["city"] = geo.get("city", "")
     alert["flag"] = _country_flag(alert.get("country_code", ""))
+
+    try:
+        from analytics.reverse_dns import get_reverse_dns_resolver
+        resolver = get_reverse_dns_resolver()
+        alert["src_rdns"] = resolver.get_status(src_ip) if src_ip else {"ip": "", "hostname": None, "status": "unavailable"}
+        alert["dst_rdns"] = resolver.get_status(dst_ip) if dst_ip else {"ip": "", "hostname": None, "status": "unavailable"}
+    except Exception:
+        alert["src_rdns"] = {"ip": src_ip, "hostname": None, "status": "unavailable"}
+        alert["dst_rdns"] = {"ip": dst_ip, "hostname": None, "status": "unavailable"}
+
     return jsonify(alert)
 
 

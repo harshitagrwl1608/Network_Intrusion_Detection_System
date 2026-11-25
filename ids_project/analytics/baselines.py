@@ -170,53 +170,57 @@ class BaselineEngine:
         # Persist to database if connection available
         if self._conn:
             try:
-                cur = self._conn.cursor()
-                if _is_postgres():
-                    sql = """
-                    INSERT INTO traffic_baselines (
-                        metric_name, sample_count, rolling_median, mad, ewma, mean, std, p95, min_val, max_val, last_updated
+                from contextlib import nullcontext
+                from storage.db import _sqlite_lock
+                lock_ctx = nullcontext() if _is_postgres() else _sqlite_lock
+                with lock_ctx:
+                    cur = self._conn.cursor()
+                    if _is_postgres():
+                        sql = """
+                        INSERT INTO traffic_baselines (
+                            metric_name, sample_count, rolling_median, mad, ewma, mean, std, p95, min_val, max_val, last_updated
+                        )
+                        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                        ON CONFLICT(metric_name) DO UPDATE SET
+                            sample_count = EXCLUDED.sample_count,
+                            rolling_median = EXCLUDED.rolling_median,
+                            mad = EXCLUDED.mad,
+                            ewma = EXCLUDED.ewma,
+                            mean = EXCLUDED.mean,
+                            std = EXCLUDED.std,
+                            p95 = EXCLUDED.p95,
+                            min_val = EXCLUDED.min_val,
+                            max_val = EXCLUDED.max_val,
+                            last_updated = EXCLUDED.last_updated
+                        """
+                    else:
+                        sql = """
+                        INSERT INTO traffic_baselines (
+                            metric_name, sample_count, rolling_median, mad, ewma, mean, std, p95, min_val, max_val, last_updated
+                        )
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        ON CONFLICT(metric_name) DO UPDATE SET
+                            sample_count = excluded.sample_count,
+                            rolling_median = excluded.rolling_median,
+                            mad = excluded.mad,
+                            ewma = excluded.ewma,
+                            mean = excluded.mean,
+                            std = excluded.std,
+                            p95 = excluded.p95,
+                            min_val = excluded.min_val,
+                            max_val = excluded.max_val,
+                            last_updated = excluded.last_updated
+                        """
+                    cur.execute(
+                        sql,
+                        (
+                            metric_name, b["sample_count"], b["rolling_median"], b["mad"],
+                            b["ewma"], b["mean"], b["std"], b["p95"], b["min_val"],
+                            b["max_val"], b["last_updated"]
+                        )
                     )
-                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-                    ON CONFLICT(metric_name) DO UPDATE SET
-                        sample_count = EXCLUDED.sample_count,
-                        rolling_median = EXCLUDED.rolling_median,
-                        mad = EXCLUDED.mad,
-                        ewma = EXCLUDED.ewma,
-                        mean = EXCLUDED.mean,
-                        std = EXCLUDED.std,
-                        p95 = EXCLUDED.p95,
-                        min_val = EXCLUDED.min_val,
-                        max_val = EXCLUDED.max_val,
-                        last_updated = EXCLUDED.last_updated
-                    """
-                else:
-                    sql = """
-                    INSERT INTO traffic_baselines (
-                        metric_name, sample_count, rolling_median, mad, ewma, mean, std, p95, min_val, max_val, last_updated
-                    )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    ON CONFLICT(metric_name) DO UPDATE SET
-                        sample_count = excluded.sample_count,
-                        rolling_median = excluded.rolling_median,
-                        mad = excluded.mad,
-                        ewma = excluded.ewma,
-                        mean = excluded.mean,
-                        std = excluded.std,
-                        p95 = excluded.p95,
-                        min_val = excluded.min_val,
-                        max_val = excluded.max_val,
-                        last_updated = excluded.last_updated
-                    """
-                cur.execute(
-                    sql,
-                    (
-                        metric_name, b["sample_count"], b["rolling_median"], b["mad"],
-                        b["ewma"], b["mean"], b["std"], b["p95"], b["min_val"],
-                        b["max_val"], b["last_updated"]
-                    )
-                )
-                self._conn.commit()
-                cur.close()
+                    self._conn.commit()
+                    cur.close()
             except Exception as exc:
                 logger.debug(f"Baseline persistence error ({metric_name}): {exc}")
 

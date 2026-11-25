@@ -8,6 +8,8 @@
 *.env
 !.env.example
 !ids_project/.env.example
+.dashboard_secret_key
+**/.dashboard_secret_key
 
 # --- Python Bytecode & Packaging ---
 __pycache__/
@@ -28,8 +30,14 @@ env/
 
 # --- Databases & Runtime Data (Private Network Telemetry) ---
 *.db
+*.db-wal
+*.db-shm
 *.sqlite
+*.sqlite-wal
+*.sqlite-shm
 *.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
 storage/*.db
 alerts.db
 **/storage/*.db

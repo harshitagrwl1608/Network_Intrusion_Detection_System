@@ -803,11 +803,17 @@
               </div>
               <div class="form-group">
                 <label class="form-label" for="cfg-smtp-from">Sender Address (From)</label>
-                <input type="email" id="cfg-smtp-from" class="form-input" placeholder="netguard-alerts@example.com" />
+                <input type="email" id="cfg-smtp-from" class="form-input" placeholder="hglsva563@gmail.com" />
               </div>
               <div class="form-group">
-                <label class="form-label" for="cfg-smtp-to">Recipient Address (To)</label>
-                <input type="email" id="cfg-smtp-to" class="form-input" placeholder="analyst@example.com" />
+                <label class="form-label" for="cfg-smtp-from-name">Display Name (From)</label>
+                <input type="text" id="cfg-smtp-from-name" class="form-input" placeholder="SOC Alerts — NetGuard" />
+                <span style="font-size:0.68rem;color:var(--text-muted);margin-top:3px;display:block;">Shown as the sender name in email clients (e.g. "SOC Alerts — NetGuard")</span>
+              </div>
+              <div class="form-group" style="grid-column:1/-1;">
+                <label class="form-label" for="cfg-smtp-to">Recipient Address(es) (To)</label>
+                <input type="text" id="cfg-smtp-to" class="form-input" placeholder="analyst@example.com, soc-team@example.com, manager@example.com" />
+                <span style="font-size:0.68rem;color:var(--text-muted);margin-top:3px;display:block;">Separate multiple addresses with commas — all recipients receive every alert email.</span>
               </div>
             </div>
             <div style="display:flex;gap:10px;margin-top:10px;">

@@ -23,19 +23,34 @@ logger = logging.getLogger(__name__)
 
 
 class EmailProvider:
-    """Delivers security incident notifications via SMTP email."""
+    """Delivers security incident notifications via SMTP email.
+
+    Supports multiple recipients (comma-separated in to_addr) and an optional
+    display name for the From address (e.g. "SOC Alerts <real@gmail.com>").
+    """
 
     def __init__(self, host: str = "", port: int = 587,
                  user: str = "", password: str = "",
-                 from_addr: str = "", to_addr: str = "", use_tls: bool = True):
+                 from_addr: str = "", from_name: str = "",
+                 to_addr: str = "", use_tls: bool = True):
         self.host = host or os.getenv("SMTP_HOST", "")
         self.port = int(port or os.getenv("SMTP_PORT", 587))
         self.user = user or os.getenv("SMTP_USER", "")
         self.password = password or os.getenv("SMTP_PASSWORD", "")
         self.from_addr = from_addr or os.getenv("SMTP_FROM", "netguard-ids@localhost")
+        self.from_name = from_name or os.getenv("SMTP_FROM_NAME", "NetGuard IDS")
         self.to_addr = to_addr or os.getenv("SMTP_TO", "")
-        self.recipient = self.to_addr
+        # Normalise recipients: strip whitespace, drop empties
+        self.recipients: list[str] = [
+            r.strip() for r in self.to_addr.split(",") if r.strip() and "@" in r.strip()
+        ]
+        self.recipient = self.to_addr  # kept for backward compat
         self.use_tls = use_tls
+
+    def _formatted_from(self) -> str:
+        """Return RFC 2822 display-name + addr, e.g. 'SOC Alerts <user@gmail.com>'."""
+        from email.utils import formataddr
+        return formataddr((self.from_name, self.from_addr))
 
     @property
     def is_configured(self) -> bool:
@@ -43,20 +58,26 @@ class EmailProvider:
 
     @property
     def has_recipient(self) -> bool:
-        return bool(self.recipient and "@" in self.recipient)
+        return bool(self.recipients or (self.recipient and "@" in self.recipient))
 
     def send(self, recipient: str | None = None, subject: str = "", body: str = "", alert_data: dict | None = None) -> tuple[bool, str]:
         if not self.is_configured:
             return False, "SMTP server host or from-address not configured"
-        target = recipient or self.recipient
-        if not target:
+
+        # Build recipient list: explicit override > configured list > single field
+        if recipient:
+            targets = [r.strip() for r in recipient.split(",") if r.strip() and "@" in r.strip()]
+        else:
+            targets = self.recipients or ([self.recipient] if self.recipient else [])
+
+        if not targets:
             return False, "Recipient email address missing"
 
         try:
             msg = MIMEMultipart("alternative")
             msg["Subject"] = f"[NetGuard IDS] {subject}"
-            msg["From"] = self.from_addr
-            msg["To"] = target
+            msg["From"] = self._formatted_from()
+            msg["To"] = ", ".join(targets)
 
             text_part = MIMEText(body, "plain", "utf-8")
             msg.attach(text_part)
@@ -66,9 +87,10 @@ class EmailProvider:
                 server.starttls()
             if self.user and self.password:
                 server.login(self.user, self.password)
-            server.sendmail(self.from_addr, [target], msg.as_string())
+            server.sendmail(self.from_addr, targets, msg.as_string())
             server.quit()
-            return True, "Delivered via SMTP"
+            delivered_to = ", ".join(targets)
+            return True, f"Delivered via SMTP to {delivered_to}"
         except Exception as exc:
             return False, f"SMTP error: {exc}"
 
