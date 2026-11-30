@@ -16,7 +16,7 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 
-from capture.metrics import PacketProcessingMetrics, get_active_metrics, set_active_metrics
+from capture.metrics import PacketProcessingMetrics
 
 
 class TestPacketProcessingMetricsCounters:
@@ -301,4 +301,169 @@ class TestDashboardMetricsApi:
         assert "counters" in data
         assert "throughput" in data
         assert "latency" in data
+        assert "capture_pipeline" in data
         assert "callback_packets" in data["counters"]
+
+
+class TestHybridCaptureAndParity:
+    """Verify adaptive hybrid live extraction preserves 100% Scapy parity."""
+
+    def test_fast_extract_matches_scapy_extract_parity(self):
+        from scapy.all import Ether, IP, TCP, UDP, ICMP, ARP, DNS, DNSQR, Dot1Q, Raw
+        from capture.sniffer import _extract, _fast_extract
+
+        ts = 1700000100.25
+        samples = [
+            Ether(src="00:11:22:33:44:55", dst="aa:bb:cc:dd:ee:ff") / IP(src="10.0.0.1", dst="10.0.0.2") / TCP(sport=12345, dport=80, flags="S", seq=100, window=8192) / Raw(load=b"GET / HTTP/1.1\r\n"),
+            Ether(src="00:11:22:33:44:55", dst="aa:bb:cc:dd:ee:ff") / IP(src="10.0.0.1", dst="8.8.8.8") / UDP(sport=54321, dport=53) / DNS(id=42, qr=0, qd=DNSQR(qname="example.com")),
+            Ether(src="00:11:22:33:44:55", dst="aa:bb:cc:dd:ee:ff") / IP(src="10.0.0.1", dst="10.0.0.3") / ICMP(type=8, code=0) / Raw(load=b"pingdata"),
+            Ether(src="00:11:22:33:44:55", dst="ff:ff:ff:ff:ff:ff") / ARP(psrc="10.0.0.1", hwsrc="00:11:22:33:44:55", pdst="10.0.0.2"),
+            Ether(src="00:11:22:33:44:55", dst="aa:bb:cc:dd:ee:ff") / Dot1Q(vlan=10) / IP(src="10.0.0.5", dst="10.0.0.6") / UDP(sport=5000, dport=5001) / Raw(load=b"vlanpayload"),
+            Ether(src="00:11:22:33:44:55", dst="aa:bb:cc:dd:ee:ff") / IP(src="10.0.0.7", dst="10.0.0.8", proto=253) / Raw(load=b"exp_payload_bytes"),
+        ]
+        compare_keys = [
+            "type", "src_ip", "dst_ip", "src_mac", "src_port", "dst_port",
+            "protocol", "syn_flag", "initial_syn", "tcp_flags", "tcp_seq",
+            "icmp_type", "icmp_code", "dns_query", "payload", "payload_len",
+        ]
+        for pkt in samples:
+            raw = bytes(pkt)
+            s_rec = _extract(Ether(raw), capture_ts=ts)
+            f_rec = _fast_extract(raw, capture_ts=ts, linktype=1)
+            assert f_rec is not None
+            for k in compare_keys:
+                assert f_rec.get(k) == s_rec.get(k), f"Mismatch on key {k} for {pkt.summary()}"
+
+    def test_hybrid_extract_routes_fragments_to_scapy_and_filters_l2(self):
+        from scapy.all import Ether, IP, UDP, Raw
+        from capture.sniffer import _hybrid_extract_raw
+
+        normal_raw = bytes(Ether() / IP(src="192.168.1.10", dst="192.168.1.20") / UDP(sport=1111, dport=2222) / Raw(load=b"hi"))
+        frag_raw = bytes(Ether() / IP(src="192.168.1.10", dst="192.168.1.20", id=777, flags="MF", frag=0) / UDP(sport=1111, dport=2222) / Raw(load=b"frag1"))
+        ptp_raw = bytes(Ether(type=0x88f7) / Raw(load=b"\x00\x02"))
+
+        rec_n, tag_n = _hybrid_extract_raw(normal_raw, capture_ts=1700000000.0)
+        assert tag_n == "fast" and rec_n["src_ip"] == "192.168.1.10"
+
+        rec_f, tag_f = _hybrid_extract_raw(frag_raw, capture_ts=1700000000.0)
+        assert tag_f == "scapy_fallback" and rec_f["ip_fragmented"] is True
+
+        rec_p, tag_p = _hybrid_extract_raw(ptp_raw, capture_ts=1700000000.0)
+        assert rec_p is None and tag_p == "ignored"
+
+    def test_adaptive_mode_selection_and_buffered_af_packet_loop(self):
+        from unittest.mock import MagicMock
+        from scapy.all import Ether, IP, TCP, UDP, Raw
+        from capture.sniffer import _select_adaptive_mode, _run_af_packet_capture
+
+        assert _select_adaptive_mode(50.0, 2, 16384) == ("HYBRID_NORMAL", 1)
+        assert _select_adaptive_mode(450.0, 10, 16384) == ("HYBRID_BATCHED", 32)
+        assert _select_adaptive_mode(1500.0, 20, 16384) == ("HIGH_THROUGHPUT_BURST", 64)
+        assert _select_adaptive_mode(1500.0, 20, 16384, max_batch=256) == ("HIGH_THROUGHPUT_BURST", 256)
+        assert _select_adaptive_mode(50.0, 11000, 16384) == ("HIGH_THROUGHPUT_BURST", 64)
+
+        frames = [
+            bytes(Ether() / IP(src="10.1.1.1", dst="10.1.1.2") / TCP(sport=4444, dport=80, flags="S") / Raw(load=b"abc")),
+            bytes(Ether(type=0x88cc) / Raw(load=b"lldp_skip")),  # filtered out at L2 reader
+            bytes(Ether() / IP(src="10.1.1.3", dst="10.1.1.4", id=99, flags="MF", frag=0) / UDP(sport=500, dport=600) / Raw(load=b"xyz")),
+        ]
+
+        class _FakeSocket:
+            def __init__(self, items):
+                self._items = list(items)
+            def recv(self, _bufsize):
+                if self._items:
+                    return self._items.pop(0)
+                return b""
+            def getsockopt(self, *_args):
+                return b"\x00" * 8
+            def close(self):
+                pass
+
+        m = PacketProcessingMetrics(latency_ring_size=64)
+        eng = MagicMock()
+        _run_af_packet_capture(
+            interface="mock0",
+            rule_engine=eng,
+            metrics=m,
+            count=2,
+            timeout=3,
+            sock_factory=lambda _iface: _FakeSocket(frames),
+            queue_capacity=256,
+        )
+        snap = m.get_snapshot()
+        assert snap["counters"]["callback_packets"] == 2
+        assert snap["counters"]["extracted_packets"] == 2
+        assert snap["capture_pipeline"]["backend"] == "af_packet_hybrid"
+        assert snap["capture_pipeline"]["fast_parsed_packets"] == 1
+        assert snap["capture_pipeline"]["scapy_fallback_packets"] == 1
+        assert eng.check.call_count == 2
+
+    def test_dynamic_profile_scaling_multi_core_high_ram(self, monkeypatch):
+        """Verify profile dynamically scales beyond 4 threads on high-core / high-RAM systems."""
+        import parallel.profile as prof_mod
+
+        # High-spec 32-core / 64GB RAM server
+        monkeypatch.setattr(
+            prof_mod,
+            "get_system_capabilities",
+            lambda: {
+                "physical_cores": 16,
+                "logical_cores": 32,
+                "effective_cpu_quota": 32.0,
+                "available_ram_mb": 49152.0,
+                "total_ram_mb": 65536.0,
+                "load_avg_1m": 1.2,
+                "load_avg_5m": 1.1,
+                "load_avg_15m": 1.0,
+            },
+        )
+        p_srv = prof_mod.resolve_performance_profile("auto")
+        assert p_srv["worker_count"] == 31
+        assert p_srv["execution_mode"] == "process"
+        assert p_srv["io_workers"] == 32
+        assert p_srv["so_rcvbuf_bytes"] == 32 * 1024 * 1024
+        assert p_srv["live_ring_capacity"] == 262144
+        assert p_srv["adaptive_max_batch"] >= 256
+
+        # Cache-heavy 8-core / 16GB box with low MemAvailable (should NOT drop to 1 worker)
+        monkeypatch.setattr(
+            prof_mod,
+            "get_system_capabilities",
+            lambda: {
+                "physical_cores": 4,
+                "logical_cores": 8,
+                "effective_cpu_quota": 8.0,
+                "available_ram_mb": 1100.0,
+                "total_ram_mb": 16384.0,
+                "load_avg_1m": 2.0,
+                "load_avg_5m": 1.8,
+                "load_avg_15m": 1.5,
+            },
+        )
+        p_cached = prof_mod.resolve_performance_profile("auto")
+        assert p_cached["worker_count"] == 7
+        assert p_cached["execution_mode"] == "process"
+
+        # Truly constrained 1-core / 1GB VM (should protect stability with 1 worker)
+        monkeypatch.setattr(
+            prof_mod,
+            "get_system_capabilities",
+            lambda: {
+                "physical_cores": 1,
+                "logical_cores": 1,
+                "effective_cpu_quota": 1.0,
+                "available_ram_mb": 300.0,
+                "total_ram_mb": 1024.0,
+                "load_avg_1m": 0.9,
+                "load_avg_5m": 0.7,
+                "load_avg_15m": 0.6,
+            },
+        )
+        p_small = prof_mod.resolve_performance_profile("auto")
+        assert p_small["worker_count"] == 1
+        assert p_small["execution_mode"] == "thread"
+
+        # Explicit numeric worker count override
+        p_custom = prof_mod.resolve_performance_profile("24")
+        assert p_custom["worker_count"] == 24

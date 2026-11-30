@@ -13,215 +13,355 @@
 </head>
 <body>
 
-<!-- ═══════════════════════════════════════════════════════════════ HEADER -->
-<header class="header">
-  <div class="header-inner">
-    <div class="logo">
-      <div class="logo-icon">
-        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
-          <path d="M12 2L3 7V12C3 16.55 6.84 20.74 12 22C17.16 20.74 21 16.55 21 12V7L12 2Z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
-          <path d="M9 12L11 14L15 10" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
-        </svg>
-      </div>
-      <div style="display:flex;flex-direction:column;">
-        <span class="logo-text">NetGuard IDS</span>
-        <span style="font-size:0.65rem;color:var(--text-muted);font-family:var(--font-mono);letter-spacing:0.5px;">SOC &amp; FORENSICS PLATFORM</span>
+<div class="app-shell" id="app-shell">
+  <!-- ═══════════════════════════════════════════════════════ LEFT SIDEBAR -->
+  <aside class="sidebar" id="app-sidebar" aria-label="Primary Sidebar Navigation">
+    <div class="sidebar-brand">
+      <div class="logo">
+        <div class="logo-icon">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+            <path d="M12 2L3 7V12C3 16.55 6.84 20.74 12 22C17.16 20.74 21 16.55 21 12V7L12 2Z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            <path d="M9 12L11 14L15 10" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </div>
+        <div class="logo-brand-copy">
+          <span class="logo-text">NetGuard IDS</span>
+          <span class="logo-sub">SOC &amp; FORENSICS</span>
+        </div>
       </div>
     </div>
 
-    <div class="header-right">
-      <div class="rules-active-pill" id="rules-active-pill" title="Active Detection Rules Running in Engine">
-        <span class="rules-active-dot"></span>
-        <span id="rules-active-label">23 Rules Active</span>
-      </div>
-      <div class="status-pill" id="status-pill">
-        <span class="status-dot" id="status-dot"></span>
-        <span id="status-label">Loading…</span>
-      </div>
-      <div class="server-time" id="server-time">--:--:--</div>
-      <button class="refresh-btn" id="refresh-btn" onclick="refreshAll()">
-        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-          <polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/>
-          <path d="M3.51 9a9 9 0 0114.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0020.49 15"/>
-        </svg>
-        Sync
+    <nav class="sidebar-nav" id="workspace-tabs" aria-label="SOC Workspaces">
+      <button class="nav-tab active" data-workspace="overview" onclick="switchWorkspace('overview')">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg>
+        <span class="nav-label">Dashboard</span>
       </button>
-    </div>
-  </div>
-</header>
+      <button class="nav-tab" data-workspace="alerts" onclick="switchWorkspace('alerts')">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+        <span class="nav-label">Alerts</span>
+        <span class="nav-tab-badge" id="nav-alerts-badge">0</span>
+      </button>
+      <button class="nav-tab" data-workspace="calendar" onclick="switchWorkspace('calendar')">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
+        <span class="nav-label">Alert Calendar</span>
+      </button>
+      <button class="nav-tab" data-workspace="traffic" onclick="switchWorkspace('traffic')">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+        <span class="nav-label">Traffic Monitor</span>
+      </button>
+      <button class="nav-tab" data-workspace="hunting" onclick="switchWorkspace('hunting')">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/><line x1="11" y1="8" x2="11" y2="14"/><line x1="8" y1="11" x2="14" y2="11"/></svg>
+        <span class="nav-label">Threat Hunting</span>
+      </button>
+      <button class="nav-tab" data-workspace="pcap" onclick="switchWorkspace('pcap')">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+        <span class="nav-label">PCAP Analysis</span>
+      </button>
+      <button class="nav-tab" data-workspace="cases" onclick="switchWorkspace('cases')">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 01-2 2H4a2 2 0 01-2-2V5a2 2 0 012-2h5l2 3h9a2 2 0 012 2z"/></svg>
+        <span class="nav-label">Cases &amp; Incidents</span>
+      </button>
+      <button class="nav-tab" data-workspace="reports" onclick="switchWorkspace('reports')">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
+        <span class="nav-label">Reports</span>
+      </button>
+      <button class="nav-tab" data-workspace="devices" onclick="switchWorkspace('devices')">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+        <span class="nav-label">Devices</span>
+      </button>
+      <button class="nav-tab" data-workspace="health" onclick="switchWorkspace('health')">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 11.08V12a10 10 0 11-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>
+        <span class="nav-label">Rules &amp; Health</span>
+      </button>
+      <button class="nav-tab" data-workspace="settings" onclick="switchWorkspace('settings')">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 010 2.83 2 2 0 01-2.83 0l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 01-2 2 2 2 0 01-2-2v-.09A1.65 1.65 0 009 19.4a1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 01-2.83 0 2 2 0 010-2.83l.06-.06a1.65 1.65 0 00.33-1.82 1.65 1.65 0 00-1.51-1H3a2 2 0 01-2-2 2 2 0 012-2h.09A1.65 1.65 0 004.6 9a1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 010-2.83 2 2 0 012.83 0l.06.06a1.65 1.65 0 001.82.33H9a1.65 1.65 0 001-1.51V3a2 2 0 012-2 2 2 0 012 2v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 012.83 0 2 2 0 010 2.83l-.06.06a1.65 1.65 0 00-.33 1.82V9a1.65 1.65 0 001.51 1H21a2 2 0 012 2 2 2 0 01-2 2h-.09a1.65 1.65 0 00-1.51 1z"/></svg>
+        <span class="nav-label">Settings</span>
+      </button>
+    </nav>
 
-<!-- ══════════════════════════════════════════════ WORKSPACE NAVIGATION TABS -->
-<nav class="nav-bar" aria-label="SOC Workspaces">
-  <div class="nav-inner" id="workspace-tabs">
-    <button class="nav-tab active" data-workspace="overview" onclick="switchWorkspace('overview')">
-      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg>
-      Overview
-    </button>
-    <button class="nav-tab" data-workspace="traffic" onclick="switchWorkspace('traffic')">
-      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
-      Traffic Explorer
-    </button>
-    <button class="nav-tab" data-workspace="alerts" onclick="switchWorkspace('alerts')">
-      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
-      Alerts <span class="nav-tab-badge" id="nav-alerts-badge">0</span>
-    </button>
-    <button class="nav-tab" data-workspace="hunting" onclick="switchWorkspace('hunting')">
-      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/><line x1="11" y1="8" x2="11" y2="14"/><line x1="8" y1="11" x2="14" y2="11"/></svg>
-      Threat Hunting
-    </button>
-    <button class="nav-tab" data-workspace="pcap" onclick="switchWorkspace('pcap')">
-      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
-      PCAP Analysis
-    </button>
-    <button class="nav-tab" data-workspace="cases" onclick="switchWorkspace('cases')">
-      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 01-2 2H4a2 2 0 01-2-2V5a2 2 0 012-2h5l2 3h9a2 2 0 012 2z"/></svg>
-      Cases &amp; Incidents
-    </button>
-    <button class="nav-tab" data-workspace="reports" onclick="switchWorkspace('reports')">
-      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
-      Reports
-    </button>
-    <button class="nav-tab" data-workspace="devices" onclick="switchWorkspace('devices')">
-      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
-      Network Devices
-    </button>
-    <button class="nav-tab" data-workspace="health" onclick="switchWorkspace('health')">
-      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 11.08V12a10 10 0 11-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>
-      Rule Health &amp; Tuning
-    </button>
-    <button class="nav-tab" data-workspace="settings" onclick="switchWorkspace('settings')">
-      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 010 2.83 2 2 0 01-2.83 0l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 01-2 2 2 2 0 01-2-2v-.09A1.65 1.65 0 009 19.4a1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 01-2.83 0 2 2 0 010-2.83l.06-.06a1.65 1.65 0 00.33-1.82 1.65 1.65 0 00-1.51-1H3a2 2 0 01-2-2 2 2 0 012-2h.09A1.65 1.65 0 004.6 9a1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 010-2.83 2 2 0 012.83 0l.06.06a1.65 1.65 0 001.82.33H9a1.65 1.65 0 001-1.51V3a2 2 0 012-2 2 2 0 012 2v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 012.83 0 2 2 0 010 2.83l-.06.06a1.65 1.65 0 00-.33 1.82V9a1.65 1.65 0 001.51 1H21a2 2 0 012 2 2 2 0 01-2 2h-.09a1.65 1.65 0 00-1.51 1z"/></svg>
-      Settings &amp; Telemetry
-    </button>
-  </div>
-</nav>
+    <div class="sidebar-footer">
+      <div class="sidebar-status-card" onclick="switchWorkspace('settings')" title="Click for System Telemetry">
+        <div class="sidebar-status-row">
+          <span class="sidebar-live-dot"></span>
+          <span class="sidebar-status-title">System Status</span>
+        </div>
+        <div class="sidebar-status-sub" id="sidebar-status-sub">All systems operational</div>
+      </div>
+      <div class="sidebar-version">NetGuard SSE · Live Engine</div>
+    </div>
+  </aside>
+
+  <!-- ════════════════════════════════════════════════════════ MAIN SHELL -->
+  <div class="main-shell">
+    <!-- Top Utility Bar -->
+    <header class="header topbar">
+      <div class="header-inner">
+        <div class="topbar-left">
+          <button class="icon-btn" id="sidebar-toggle-btn" onclick="toggleSidebar()" title="Toggle sidebar" aria-label="Toggle sidebar">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+          </button>
+          <div class="global-search-wrap">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+            <input type="text" id="global-search-input" class="global-search-input" autocomplete="off" placeholder="Search IP, rule, or KQL… (Enter)" onkeydown="if(event.key==='Enter') handleGlobalSearch(this.value)" />
+          </div>
+        </div>
+
+        <div class="header-right">
+          <div class="rules-active-pill" id="rules-active-pill" title="Active Detection Rules Running in Engine">
+            <span class="rules-active-dot"></span>
+            <span id="rules-active-label">23 Rules Active</span>
+          </div>
+          <div class="status-pill" id="status-pill">
+            <span class="status-dot" id="status-dot"></span>
+            <span id="status-label">Loading…</span>
+          </div>
+          <div class="server-time" id="server-time">--:--:--</div>
+          <button class="refresh-btn" id="refresh-btn" onclick="refreshAll()">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/>
+              <path d="M3.51 9a9 9 0 0114.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0020.49 15"/>
+            </svg>
+            Sync
+          </button>
+          <button class="icon-btn" onclick="switchWorkspace('alerts')" title="View Alerts">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 8A6 6 0 006 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 01-3.46 0"/></svg>
+          </button>
+          <button class="icon-btn" onclick="switchWorkspace('settings')" title="Settings &amp; Telemetry">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 010 2.83 2 2 0 01-2.83 0l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 01-4 0v-.09A1.65 1.65 0 009 19.4a1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 01-2.83-2.83l.06-.06a1.65 1.65 0 00.33-1.82 1.65 1.65 0 00-1.51-1H3a2 2 0 010-4h.09A1.65 1.65 0 004.6 9a1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 012.83-2.83l.06.06a1.65 1.65 0 001.82.33H9a1.65 1.65 0 001-1.51V3a2 2 0 014 0v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 012.83 2.83l-.06.06a1.65 1.65 0 00-.33 1.82V9a1.65 1.65 0 001.51 1H21a2 2 0 010 4h-.09a1.65 1.65 0 00-1.51 1z"/></svg>
+          </button>
+          <div class="analyst-pill" title="Active SOC Session">
+            <span class="analyst-avatar">A</span>
+            <span>Analyst</span>
+          </div>
+        </div>
+      </div>
+    </header>
 
 <!-- ══════════════════════════════════════════════════════════ MAIN CONTENT -->
 <main class="main">
 
   <!-- ════════════════════════════════════════════════ WORKSPACE 1: OVERVIEW -->
   <section class="workspace-pane" id="ws-overview">
-    <!-- Stat Cards -->
-    <div class="stats-grid" aria-label="Summary statistics">
-      <div class="stat-card" id="card-threat">
-        <div class="stat-icon threat-icon">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 2L3 7V12C3 16.55 6.84 20.74 12 22C17.16 20.74 21 16.55 21 12V7L12 2Z"/></svg>
-        </div>
-        <div class="stat-body">
-          <div class="stat-label">Threat Level</div>
-          <div class="stat-value" id="threat-level">—</div>
+    <!-- Overview Page Title & Controls -->
+    <div class="overview-header-row">
+      <div>
+        <h1 class="overview-title">Network Intrusion Detection System</h1>
+        <p class="overview-subtitle">Real-time packet inspection, forensic flow telemetry &amp; anomaly intelligence</p>
+      </div>
+      <div class="overview-controls">
+        <select id="overview-range-select" class="filter-select" onchange="onOverviewRangeChange(this.value)" aria-label="Telemetry window">
+          <option value="1">Last 24 Hours</option>
+          <option value="7" selected>Last 7 Days</option>
+          <option value="30">Last 30 Days</option>
+        </select>
+        <button class="btn-primary" onclick="switchWorkspace('reports')">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+          Export Report
+        </button>
+      </div>
+    </div>
+
+    <!-- 5 Sparkline KPI Cards -->
+    <div class="kpi-grid-5" aria-label="Summary statistics">
+      <div class="kpi-card">
+        <div class="kpi-label">Total Alerts <span class="kpi-win-tag" id="kpi-win-tag-1">7d</span></div>
+        <div class="kpi-value" id="kpi-total-alerts">—</div>
+        <div class="kpi-bottom">
+          <div class="kpi-spark" id="spark-alerts"></div>
+          <span class="kpi-delta" id="delta-alerts">—</span>
         </div>
       </div>
-      <div class="stat-card">
-        <div class="stat-icon alert-icon">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
-        </div>
-        <div class="stat-body">
-          <div class="stat-label">Alerts (1h)</div>
-          <div class="stat-value" id="alert-count">—</div>
-        </div>
-      </div>
-      <div class="stat-card">
-        <div class="stat-icon device-icon">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
-        </div>
-        <div class="stat-body">
-          <div class="stat-label">Devices Seen</div>
-          <div class="stat-value" id="device-count">—</div>
+
+      <div class="kpi-card">
+        <div class="kpi-label">High / Critical</div>
+        <div class="kpi-value kpi-val-danger" id="kpi-high-alerts">—</div>
+        <div class="kpi-bottom">
+          <div class="kpi-spark" id="spark-high"></div>
+          <span class="kpi-delta" id="delta-high">—</span>
         </div>
       </div>
-      <div class="stat-card">
-        <div class="stat-icon scan-icon">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+
+      <div class="kpi-card">
+        <div class="kpi-label">Traffic Analyzed</div>
+        <div class="kpi-value kpi-val-cyan" id="kpi-traffic-bytes">—</div>
+        <div class="kpi-bottom">
+          <div class="kpi-spark" id="spark-bytes"></div>
+          <span class="kpi-delta" id="kpi-packets-sub">— pkts</span>
         </div>
-        <div class="stat-body">
-          <div class="stat-label">Port Scans (1h)</div>
-          <div class="stat-value" id="scan-count">—</div>
+      </div>
+
+      <div class="kpi-card">
+        <div class="kpi-label">Devices / Flows</div>
+        <div class="kpi-value" id="device-count">—</div>
+        <div class="kpi-bottom">
+          <div class="kpi-spark" id="spark-flows"></div>
+          <span class="kpi-delta" id="kpi-flows-sub">— flows</span>
+        </div>
+      </div>
+
+      <div class="kpi-card" id="card-threat">
+        <div class="kpi-label">1h Threat · <span id="threat-level" class="kpi-inline-threat">—</span></div>
+        <div class="kpi-value" id="alert-count">—</div>
+        <div class="kpi-bottom">
+          <div class="kpi-spark" id="spark-scans"></div>
+          <span class="kpi-delta"><span id="scan-count">0</span> scans (1h)</span>
         </div>
       </div>
     </div>
 
-    <!-- Observations + Activity Chart -->
-    <div class="two-col" style="margin-top:20px;">
-      <div class="panel observations-panel">
+    <!-- Middle Row: Traffic & Threat Overview Line Chart + Top Attack Types Donut -->
+    <div class="overview-mid-grid">
+      <div class="panel chart-panel">
         <div class="panel-header">
+          <h2 class="panel-title">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+            Traffic &amp; Threat Overview
+          </h2>
+          <div class="chart-mode-pills">
+            <button class="chart-pill active" id="btn-chart-timeline" onclick="setOverviewChartMode('timeline')">Timeline</button>
+            <button class="chart-pill" id="btn-chart-rules" onclick="setOverviewChartMode('rules')">24h Rules</button>
+          </div>
+        </div>
+        <div class="chart-container" id="timeline-chart-wrap" style="height:260px;">
+          <canvas id="trafficOverviewChart" aria-label="Traffic and threat timeline chart"></canvas>
+        </div>
+        <div class="chart-container hidden" id="rules-chart-wrap" style="height:260px;">
+          <canvas id="activityChart" aria-label="Alert activity chart"></canvas>
+        </div>
+      </div>
+
+      <div class="panel donut-panel">
+        <div class="panel-header">
+          <h2 class="panel-title">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21.21 15.89A10 10 0 118 2.83"/><path d="M22 12A10 10 0 0012 2v10z"/></svg>
+            Top Attack Types
+          </h2>
+        </div>
+        <div class="donut-layout">
+          <div class="donut-canvas-wrap">
+            <canvas id="attackTypesDonut" aria-label="Top attack types breakdown"></canvas>
+            <div class="donut-center">
+              <div class="donut-center-val" id="donut-total-count">0</div>
+              <div class="donut-center-lbl">Total</div>
+            </div>
+          </div>
+          <div class="donut-legend" id="attack-types-legend">
+            <div class="loading-state">Loading breakdown…</div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Bottom Row: Recent Alerts + System Status -->
+    <div class="overview-bot-grid">
+      <div class="panel" id="recent-alerts-section">
+        <div class="panel-header">
+          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+            <h2 class="panel-title">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+              Recent Alerts
+            </h2>
+            <span class="status-dot" id="live-alerts-dot" style="background:#22c55e;" title="Streaming live detection events via SSE"></span>
+            <div id="overview-sev-chips" style="display:flex;gap:5px;">
+              <span class="severity-badge sev-critical" id="chip-crit">Crit: 0</span>
+              <span class="severity-badge sev-high" id="chip-high">High: 0</span>
+              <span class="severity-badge sev-medium" id="chip-med">Med: 0</span>
+              <span class="severity-badge sev-low" id="chip-low">Low: 0</span>
+            </div>
+          </div>
+          <button class="btn-secondary" onclick="switchWorkspace('alerts')" style="font-size:0.74rem;padding:4px 10px;">
+            View All ➔
+          </button>
+        </div>
+        <div class="table-wrapper" style="max-height:300px;overflow-y:auto;">
+          <table class="alerts-table" id="recent-alerts-table">
+            <thead>
+              <tr>
+                <th>Time</th>
+                <th>Severity</th>
+                <th>Rule</th>
+                <th>Source</th>
+                <th>Destination</th>
+                <th>Proto</th>
+                <th>Port</th>
+                <th>Details</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody id="recent-alerts-tbody">
+              <tr><td colspan="9" class="empty-state">Loading recent security alerts…</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="panel" id="system-status-card">
+        <div class="panel-header">
+          <h2 class="panel-title">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+            System Status
+          </h2>
+          <button class="btn-secondary" onclick="switchWorkspace('settings')" style="font-size:0.74rem;padding:4px 10px;">
+            View Details
+          </button>
+        </div>
+        <div class="sys-status-body">
+          <div class="sys-metric-row">
+            <div class="sys-metric-head"><span>CPU Utilization</span><span id="sys-cpu-pct">—%</span></div>
+            <div class="sys-bar-track"><div class="sys-bar-fill bar-blue" id="sys-cpu-bar" style="width:0%"></div></div>
+            <div class="sys-metric-sub" id="sys-cpu-sub">Load: — · Cores: —</div>
+          </div>
+          <div class="sys-metric-row">
+            <div class="sys-metric-head"><span>Memory Usage</span><span id="sys-mem-pct">—%</span></div>
+            <div class="sys-bar-track"><div class="sys-bar-fill bar-purple" id="sys-mem-bar" style="width:0%"></div></div>
+            <div class="sys-metric-sub" id="sys-mem-sub">— / — GB · Process RSS: —</div>
+          </div>
+          <div class="sys-metric-row">
+            <div class="sys-metric-head"><span>Disk Usage</span><span id="sys-disk-pct">—%</span></div>
+            <div class="sys-bar-track"><div class="sys-bar-fill bar-amber" id="sys-disk-bar" style="width:0%"></div></div>
+            <div class="sys-metric-sub" id="sys-disk-sub">— / — GB (— free)</div>
+          </div>
+          <div class="sys-metric-row">
+            <div class="sys-metric-head"><span>Live Packet Speed (PPS)</span><span id="sys-pps-val">0.0 pps</span></div>
+            <div class="sys-bar-track"><div class="sys-bar-fill bar-green" id="sys-pps-bar" style="width:0%"></div></div>
+            <div class="sys-metric-sub" id="sys-pps-sub">Peak: 0.0 pps · Avg: 0.0 pps · Lat: 0 µs</div>
+          </div>
+          <div class="sys-status-meta" id="sys-status-meta">
+            Uptime: — · Storage: — MB
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Secondary Overview Row: Full-Width Plain-Language Summary -->
+    <div class="panel observations-panel" style="margin-top:20px;">
+      <div class="panel-header">
+        <div style="display:flex;align-items:center;gap:10px;">
           <h2 class="panel-title">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 01-2 2H7l-4 4V5a2 2 0 012-2h14a2 2 0 012 2z"/></svg>
             Plain-Language Summary
           </h2>
           <span class="badge" id="obs-count">0</span>
         </div>
-        <div class="observations-list" id="observations-list">
-          <div class="loading-state">Loading observations…</div>
-        </div>
+        <button class="btn-secondary" onclick="switchWorkspace('calendar')" style="font-size:0.74rem;padding:4px 10px;">
+          Open Alert Calendar ➔
+        </button>
       </div>
-
-      <div class="panel chart-panel">
-        <div class="panel-header">
-          <h2 class="panel-title">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/><line x1="2" y1="20" x2="22" y2="20"/></svg>
-            Alert Activity (24h)
-          </h2>
-        </div>
-        <div class="chart-container">
-          <canvas id="activityChart" aria-label="Alert activity chart"></canvas>
-        </div>
+      <div class="observations-list" id="observations-list">
+        <div class="loading-state">Loading observations…</div>
       </div>
     </div>
+  </section>
 
-    <!-- ── Live Recent Alerts Section (Phase 3) ── -->
-    <div class="panel" id="recent-alerts-section" style="margin-top:20px;">
-      <div class="panel-header">
-        <div style="display:flex;align-items:center;gap:10px;">
-          <h2 class="panel-title">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
-            Recent Security Alerts
-          </h2>
-          <span class="status-dot" id="live-alerts-dot" style="background:#22c55e;" title="Streaming live detection events via SSE"></span>
-          <span style="font-size:0.75rem;color:var(--text-muted);">Real-Time IDS Feed</span>
-        </div>
-        <div style="display:flex;align-items:center;gap:12px;">
-          <div id="overview-sev-chips" style="display:flex;gap:6px;">
-            <span class="severity-badge sev-critical" id="chip-crit">Crit: 0</span>
-            <span class="severity-badge sev-high" id="chip-high">High: 0</span>
-            <span class="severity-badge sev-medium" id="chip-med">Med: 0</span>
-            <span class="severity-badge sev-low" id="chip-low">Low: 0</span>
-          </div>
-          <button class="btn-secondary" onclick="switchWorkspace('alerts')" style="font-size:0.75rem;padding:4px 10px;">
-            View All in Alerts Tab ➔
-          </button>
-        </div>
-      </div>
-      <div class="table-wrapper">
-        <table class="alerts-table" id="recent-alerts-table">
-          <thead>
-            <tr>
-              <th>Time</th>
-              <th>Severity</th>
-              <th>Rule</th>
-              <th>Source</th>
-              <th>Destination</th>
-              <th>Proto</th>
-              <th>Port</th>
-              <th>Details</th>
-              <th>Actions</th>
-            </tr>
-          </thead>
-          <tbody id="recent-alerts-tbody">
-            <tr><td colspan="9" class="empty-state">Loading recent security alerts…</td></tr>
-          </tbody>
-        </table>
-      </div>
-    </div>
-
-    <!-- Calendar Log Viewer -->
-    <div class="panel" id="calendar-section" style="margin-top:20px;">
+  <!-- ════════════════════════════════════════════ WORKSPACE: ALERT CALENDAR -->
+  <section class="workspace-pane hidden" id="ws-calendar">
+    <div class="panel" id="calendar-section">
       <div class="panel-header">
         <h2 class="panel-title">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
           Alert Calendar
         </h2>
-        <span style="font-size:0.72rem;color:var(--text-muted)">Click any day to inspect historical security logs</span>
+        <span style="font-size:0.74rem;color:var(--text-muted)">Click any day to inspect full historical security logs</span>
       </div>
       <div class="cal-layout">
         <div class="cal-left">
@@ -264,7 +404,7 @@
               <span class="badge" id="cal-day-badge">0</span>
               <button class="cal-close-day" onclick="calCloseDayView()">↩ Today</button>
             </div>
-            <div class="table-wrapper" style="max-height:268px;overflow-y:auto">
+            <div class="table-wrapper" style="max-height:520px;overflow-y:auto">
               <table class="alerts-table">
                 <thead>
                   <tr>
@@ -307,7 +447,7 @@
         <div style="display:flex;gap:10px;align-items:center;">
           <div style="position:relative;flex:1;">
             <svg style="position:absolute;left:12px;top:50%;transform:translateY(-50%);color:var(--text-muted);" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-            <input type="text" id="traffic-kql-input" class="filter-search-input" style="padding-left:34px;width:100%;font-family:var(--font-mono);font-size:0.82rem;" placeholder='KQL Query (e.g. src_ip : "10.64.85.221" or (dst_port : 443 and protocol : "TCP"))…' onkeydown="if(event.key==='Enter') executeKqlSearch(1)" />
+            <input type="text" id="traffic-kql-input" class="filter-search-input" autocomplete="off" style="padding-left:34px;width:100%;font-family:var(--font-mono);font-size:0.82rem;" placeholder='KQL Query (e.g. src_ip : "10.64.85.221" or (dst_port : 443 and protocol : "TCP"))…' onkeydown="if(event.key==='Enter') executeKqlSearch(1)" />
           </div>
           <button class="btn-primary" onclick="executeKqlSearch(1)" style="padding:7px 14px;">
             Search
@@ -337,23 +477,23 @@
       <!-- Secondary 5-tuple Filter Bar -->
       <div class="table-filter-bar">
         <div class="filter-inputs-group">
-          <input type="text" id="traffic-search-input" class="filter-search-input" placeholder="Simple IP / Hostname…" onkeydown="if(event.key==='Enter') loadTraffic(1)" />
-          <input type="text" id="traffic-port-filter" class="filter-search-input" style="max-width:110px;" placeholder="Port (e.g. 443)" onkeydown="if(event.key==='Enter') loadTraffic(1)" />
-          <select id="traffic-proto-filter" class="filter-select" onchange="loadTraffic(1)">
+          <input type="text" id="traffic-search-input" class="filter-search-input" autocomplete="off" placeholder="Simple IP / Hostname…" onkeydown="if(event.key==='Enter') loadTraffic(1)" />
+          <input type="text" id="traffic-port-filter" class="filter-search-input" autocomplete="off" style="max-width:110px;" placeholder="Port (e.g. 443)" onkeydown="if(event.key==='Enter') loadTraffic(1)" />
+          <select id="traffic-proto-filter" class="filter-select" autocomplete="off" onchange="loadTraffic(1)">
             <option value="">All Protocols</option>
             <option value="TCP">TCP</option>
             <option value="UDP">UDP</option>
             <option value="ICMP">ICMP</option>
             <option value="ARP">ARP</option>
           </select>
-          <select id="traffic-dir-filter" class="filter-select" onchange="loadTraffic(1)">
+          <select id="traffic-dir-filter" class="filter-select" autocomplete="off" onchange="loadTraffic(1)">
             <option value="">All Directions</option>
             <option value="inbound">Inbound</option>
             <option value="outbound">Outbound</option>
             <option value="internal">Internal / Lateral</option>
             <option value="external">External</option>
           </select>
-          <select id="traffic-alert-filter" class="filter-select" onchange="loadTraffic(1)">
+          <select id="traffic-alert-filter" class="filter-select" autocomplete="off" onchange="loadTraffic(1)">
             <option value="all">All Sessions</option>
             <option value="true">Alerted Flows Only</option>
             <option value="false">Clean Flows Only</option>
@@ -408,7 +548,8 @@
         <div style="display:flex;align-items:center;gap:10px;">
           <span class="badge" id="alerts-badge">0</span>
           <div class="tab-group" id="alerts-tab-group">
-            <button class="tab-btn active" id="tab-live" onclick="switchAlertsTab('live')">⚡ Live (1h)</button>
+            <button class="tab-btn active" id="tab-all" onclick="switchAlertsTab('all')">📋 All Alerts</button>
+            <button class="tab-btn" id="tab-live" onclick="switchAlertsTab('live')">⚡ Live (1h)</button>
             <button class="tab-btn" id="tab-history" onclick="switchAlertsTab('history')">🗓 History</button>
           </div>
           <div id="history-range" style="display:none;gap:6px;align-items:center;" class="range-group">
@@ -416,6 +557,7 @@
             <button class="range-btn active" id="range-1" onclick="loadHistory(1)">1d</button>
             <button class="range-btn" id="range-3" onclick="loadHistory(3)">3d</button>
             <button class="range-btn" id="range-7" onclick="loadHistory(7)">7d</button>
+            <button class="range-btn" id="range-30" onclick="loadHistory(30)">30d</button>
           </div>
         </div>
       </div>
@@ -425,17 +567,18 @@
         <div class="filter-inputs-group">
           <div class="filter-search-box">
             <svg class="filter-search-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-            <input type="text" id="alert-search-input" class="filter-search-input" placeholder="Search IP, port, payload text, or evidence…" oninput="onFilterChange()" />
+            <input type="text" id="alert-search-input" class="filter-search-input" autocomplete="off" placeholder="Optional filter: IP, port, payload, or evidence…" oninput="onFilterChange()" />
           </div>
-          <select id="alert-rule-filter" class="filter-select" onchange="onFilterChange()">
+          <select id="alert-rule-filter" class="filter-select" autocomplete="off" onchange="onFilterChange()">
             <option value="ALL">All Rules (Loading…)</option>
           </select>
-          <select id="alert-sev-filter" class="filter-select" onchange="onFilterChange()">
+          <select id="alert-sev-filter" class="filter-select" autocomplete="off" onchange="onFilterChange()">
             <option value="ALL">All Severities</option>
             <option value="high">High Severity</option>
             <option value="medium">Medium Severity</option>
             <option value="low">Low Severity</option>
           </select>
+          <button class="btn-secondary" style="padding:6px 10px;" onclick="resetAlertFilters()" title="Show all alerts">✕ Clear</button>
         </div>
         <div class="filter-meta" id="filter-meta-text">Showing all alerts</div>
       </div>
@@ -476,32 +619,41 @@
       <div style="padding:16px;border-bottom:1px solid var(--border);display:flex;flex-direction:column;gap:12px;">
         <div style="font-size:0.8rem;font-weight:600;color:#cbd5e1;">Pre-Configured Threat Hunting Hypotheses</div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
-          <button class="btn-secondary" onclick="applyHuntingPreset('high_entropy_dns')">🔎 High Shannon Entropy DNS</button>
-          <button class="btn-secondary" onclick="applyHuntingPreset('stealth_scan')">⚡ TCP Stealth Port Probes</button>
-          <button class="btn-secondary" onclick="applyHuntingPreset('icmp_tunnel')">🛡 ICMP Covert Tunneling</button>
-          <button class="btn-secondary" onclick="applyHuntingPreset('fragment_anomaly')">🧩 Overlapping Fragment Offsets</button>
-          <button class="btn-secondary" onclick="applyHuntingPreset('cleartext_on_443')">🔒 Cleartext HTTP on Port 443</button>
-          <button class="btn-secondary" onclick="applyHuntingPreset('irc_beaconing')">📡 IRC Botnet Beaconing</button>
+          <button class="btn-secondary" onclick="applyHuntingPreset('all_alerted_flows')">🚨 Alerted Flows &amp; Evidence</button>
+          <button class="btn-secondary" onclick="applyHuntingPreset('dns_anomalies')">🌐 DNS Queries &amp; Anomalies</button>
+          <button class="btn-secondary" onclick="applyHuntingPreset('high_volume_flows')">📦 High-Volume / Exfil Flows</button>
+          <button class="btn-secondary" onclick="applyHuntingPreset('unusual_ports')">🔌 Unusual Ports &amp; C2</button>
+          <button class="btn-secondary" onclick="applyHuntingPreset('high_entropy_dns')">🔎 High Entropy DNS</button>
+          <button class="btn-secondary" onclick="applyHuntingPreset('stealth_scan')">⚡ TCP Stealth Probes</button>
+          <button class="btn-secondary" onclick="applyHuntingPreset('icmp_tunnel')">🛡 ICMP Tunneling</button>
+          <button class="btn-secondary" onclick="applyHuntingPreset('fragment_anomaly')">🧩 Fragment Offsets</button>
+          <button class="btn-secondary" onclick="applyHuntingPreset('cleartext_on_443')">🔒 Cleartext on 443</button>
+          <button class="btn-secondary" onclick="applyHuntingPreset('irc_beaconing')">📡 IRC Beaconing</button>
         </div>
 
         <div style="display:flex;gap:10px;align-items:center;margin-top:6px;flex-wrap:wrap;">
-          <select id="hunting-type-select" class="filter-select" style="min-width:140px;">
+          <select id="hunting-type-select" class="filter-select" autocomplete="off" style="min-width:160px;">
             <option value="preset">Preset Hypothesis</option>
             <option value="rule">Rule Name</option>
             <option value="ip">IP Address</option>
+            <option value="cidr">CIDR Subnet</option>
             <option value="port">Port</option>
+            <option value="domain">Domain / Host / SNI</option>
+            <option value="string">Payload / Evidence String</option>
             <option value="anomaly">Statistical Anomaly</option>
             <option value="kql">KQL Expression</option>
           </select>
-          <input type="text" id="hunting-query-input" class="filter-search-input" style="flex:1;min-width:200px;font-family:var(--font-mono);font-size:0.8rem;" placeholder="Search term, IP, port, or custom query…" onkeydown="if(event.key==='Enter') executeCustomHunt()" />
-          <select id="hunting-hours-select" class="filter-select" style="min-width:110px;">
+          <input type="text" id="hunting-query-input" class="filter-search-input" autocomplete="off" style="flex:1;min-width:200px;font-family:var(--font-mono);font-size:0.8rem;" placeholder="Search term, IP, CIDR, domain, rule, or KQL query…" onkeydown="if(event.key==='Enter') executeCustomHunt()" />
+          <select id="hunting-hours-select" class="filter-select" autocomplete="off" style="min-width:120px;">
             <option value="1">Last 1 Hour</option>
             <option value="6">Last 6 Hours</option>
-            <option value="24" selected>Last 24 Hours</option>
-            <option value="168">Last 7 Days</option>
+            <option value="24">Last 24 Hours</option>
+            <option value="168" selected>Last 7 Days</option>
+            <option value="0">All Time</option>
           </select>
           <button class="btn-primary" onclick="executeCustomHunt()" style="padding:6px 14px;">Execute Hunt</button>
         </div>
+        <div id="hunting-summary-bar" style="display:none;font-size:0.74rem;color:var(--text-secondary);gap:14px;flex-wrap:wrap;align-items:center;padding-top:4px;"></div>
       </div>
       <div class="table-wrapper">
         <table class="alerts-table" id="hunting-results-table">
@@ -826,11 +978,14 @@
               </div>
               <div class="form-group">
                 <label class="form-label" for="cfg-smtp-from">Sender Address (From)</label>
-                <input type="email" id="cfg-smtp-from" class="form-input" placeholder="netguard-alerts@example.com" />
+                <input type="email" id="cfg-smtp-from" class="form-input" placeholder="hglsva563@gmail.com" />
               </div>
               <div class="form-group">
                 <label class="form-label" for="cfg-smtp-from-name">Sender Display Name</label>
                 <input type="text" id="cfg-smtp-from-name" class="form-input" placeholder="NetGuard IDS" />
+                <span style="font-size:0.68rem;color:var(--text-muted);margin-top:3px;display:block;">
+                  Shown as the sender name in email clients.
+                </span>
               </div>
               <div class="form-group">
                 <label class="form-label" for="cfg-smtp-to">Recipient Addresses (To)</label>
@@ -854,6 +1009,7 @@
                   <option value="ssl">Implicit TLS (port 465)</option>
                   <option value="none">None (local relay only)</option>
                 </select>
+              </div>
               </div>
             </div>
             <div id="smtp-auth-warning" style="display:none;background:rgba(239,68,68,0.1);border:1px solid rgba(239,68,68,0.35);border-radius:6px;padding:10px 12px;margin-top:10px;font-size:0.74rem;color:#fca5a5;line-height:1.5;"></div>
@@ -944,6 +1100,24 @@
             </div>
             <button class="btn-secondary" id="quarantine-toggle-btn" onclick="toggleBaselineQuarantine()">Toggle Quarantine</button>
           </div>
+        </div>
+
+        <!-- Verified DNS Exception Feeds & Local Allowlist -->
+        <div style="background:rgba(15,23,42,0.4);border:1px solid var(--border);border-radius:var(--radius);padding:16px;">
+          <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;margin-bottom:10px;">
+            <div>
+              <h3 style="font-size:0.88rem;font-weight:600;color:#f1f5f9;margin-bottom:4px;">Verified DNS Exception Feeds (CISA Gov + CIRCL MISP)</h3>
+              <p style="font-size:0.74rem;color:#94a3b8;">Auto-refreshed every 24h to suppress benign high-frequency lookups (<code>DNS_FREQ</code>) on verified infrastructure while keeping tunneling/exfil checks active and stripping shared user-hosting platforms.</p>
+            </div>
+            <button class="btn-secondary" id="dns-allowlist-refresh-btn" onclick="refreshDnsAllowlistFeeds()">↻ Sync Gov &amp; MISP Feeds</button>
+          </div>
+          <div id="dns-allowlist-summary" style="font-family:var(--font-mono);font-size:0.75rem;color:#cbd5e1;margin-bottom:10px;">Loading feed status…</div>
+          <div id="dns-allowlist-sources" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:8px;margin-bottom:12px;"></div>
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+            <input type="text" id="dns-allowlist-input" class="form-input" style="flex:1;min-width:220px;" placeholder="Add verified local exception (e.g. reliance.reliance)" />
+            <button class="btn-primary" onclick="addCustomDnsException()">+ Add Local Exception</button>
+          </div>
+          <div id="dns-custom-exceptions-list" style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px;"></div>
         </div>
 
         <!-- System Capabilities & Telemetry -->
@@ -1269,9 +1443,10 @@
 <div class="toast-container" id="toast-container"></div>
 
 <footer class="footer">
-  <span>NetGuard IDS — SOC Dashboard &amp; Forensics Suite</span>
-  <span>⚡ Live Telemetry via SSE · Zero Mockups Verified</span>
+  <span>NetGuard IDS</span>
 </footer>
+  </div><!-- /.main-shell -->
+</div><!-- /.app-shell -->
 
 <script src="/static/dashboard.js"></script>
 </body>

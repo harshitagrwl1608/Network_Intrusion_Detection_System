@@ -90,14 +90,23 @@ import logging
 from typing import Any
 from urllib.parse import unquote_to_bytes
 from collections import defaultdict, Counter, deque, OrderedDict
+try:
+    from engine.dns_allowlist import (
+        is_trusted_freq_domain,
+        load_dns_allowlist,
+        register_allowlist_target,
+    )
+except ImportError:
+    from ids_project.engine.dns_allowlist import (
+        is_trusted_freq_domain,
+        load_dns_allowlist,
+        register_allowlist_target,
+    )
 
 try:
     from engine.http_parser import (
         HttpParser,
-        HttpMessage,
         HttpDirection,
-        InspectionContext,
-        HTTP_PORTS as _HTTP_PORTS_SET,
         DB_PORTS as _DB_PORTS_SET,
         MAIL_PORTS as _MAIL_PORTS_SET,
         CMD_PORTS as _CMD_PORTS_SET,
@@ -107,10 +116,7 @@ try:
 except ImportError:
     from ids_project.engine.http_parser import (
         HttpParser,
-        HttpMessage,
         HttpDirection,
-        InspectionContext,
-        HTTP_PORTS as _HTTP_PORTS_SET,
         DB_PORTS as _DB_PORTS_SET,
         MAIL_PORTS as _MAIL_PORTS_SET,
         CMD_PORTS as _CMD_PORTS_SET,
@@ -1561,10 +1567,11 @@ class DistributedSynFloodRule:
                 packet_times, sources = state
             if packet_times and now < packet_times[-1]:
                 return None
-            packet_times = deque(ts for ts in packet_times
-                                 if 0 <= now - ts <= self.window)
-            sources = OrderedDict((host, ts) for host, ts in sources.items()
-                                  if 0 <= now - ts <= self.window)
+            cutoff = now - self.window
+            while packet_times and packet_times[0] < cutoff:
+                packet_times.popleft()
+            while sources and next(iter(sources.values())) < cutoff:
+                sources.popitem(last=False)
             packet_times.append(now)
             if len(packet_times) > self.threshold:
                 packet_times.popleft()
@@ -3107,6 +3114,7 @@ class DnsRule:
         max_seen_keys: int = 10_000,
         subdomain_threshold: int = 20,
         subdomain_window: int = 60,
+        trusted_freq_domains: frozenset[str] | set[str] | tuple[str, ...] | None = None,
     ):
         self.entropy_threshold = _positive_float_setting(
             entropy_threshold, 3.8, "DNS_ENTROPY_THRESHOLD")
@@ -3138,6 +3146,21 @@ class DnsRule:
         self._subdomain_freq: dict[tuple, list] = {}
         self._seen_queries: OrderedDict[tuple, float] = OrderedDict()
         self._max_seen_queries = max(1024, min(50_000, self._max_frequency_keys * 4))
+        if trusted_freq_domains is not None:
+            self._trusted_freq_domains: frozenset[str] = frozenset(
+                d.strip(".").lower() for d in trusted_freq_domains if isinstance(d, str) and d.strip()
+            )
+        else:
+            self._trusted_freq_domains = load_dns_allowlist(
+                trusted_hosts=TRUSTED_HOSTS,
+                download_if_stale=False,
+            )
+
+    def set_trusted_freq_domains(self, domains: frozenset[str] | set[str] | tuple[str, ...]) -> None:
+        """Hot-reload verified trusted DNS allowlist without restarting detection engine."""
+        cleaned = frozenset(d.strip(".").lower() for d in domains if isinstance(d, str) and d.strip())
+        with self._lock:
+            self._trusted_freq_domains = cleaned
 
     def _parent_domain(self, domain: str) -> str:
         """
@@ -3360,10 +3383,11 @@ class DnsRule:
         # lookups, not repeated beaconing or exfiltration under an attacker-controlled domain.
         # Strict syntax validation prevents covert exfiltration tunneled under .arpa.
         is_reverse_mapping = self._is_valid_reverse_mapping(dl)
+        trusted_freq_exempt = is_reverse_mapping or is_trusted_freq_domain(dl, self._trusted_freq_domains)
         query_count = 0
         freq_window_start = None
         query_count_saturated = False
-        if has_valid_time and self._freq_threshold > 0 and not is_reverse_mapping:
+        if has_valid_time and self._freq_threshold > 0 and not trusted_freq_exempt:
             query_identity = None
             try:
                 dns_id = int(record["dns_id"])
@@ -6921,6 +6945,26 @@ class RuleEngine:
         if trusted:
             logger.info(f"Trusted hosts loaded: {trusted}")
 
+        trusted_dns = load_dns_allowlist(
+            custom_path=getattr(cfg, "DNS_ALLOWLIST_PATH", "data/dns_allowlist.txt"),
+            cache_path=getattr(cfg, "DNS_ALLOWLIST_CACHE_PATH", "data/dns_allowlist_cache.json"),
+            trusted_hosts=trusted,
+            trusted_domains_cfg=getattr(cfg, "TRUSTED_DOMAINS", ()),
+            download_if_stale=False,
+        )
+        logger.info("Verified DNS frequency exception allowlist loaded: %d entries", len(trusted_dns))
+
+        dns_rule = DnsRule(
+            entropy_threshold=getattr(cfg, "DNS_ENTROPY_THRESHOLD", 3.8),
+            max_query_len=getattr(cfg, "DNS_QUERY_MAX_LEN", 60),
+            freq_threshold=getattr(cfg, "DNS_FREQ_THRESHOLD", 20),
+            freq_window=getattr(cfg, "DNS_FREQ_WINDOW", 60),
+            subdomain_threshold=getattr(cfg, "DNS_SUBDOMAIN_THRESHOLD", 20),
+            subdomain_window=getattr(cfg, "DNS_SUBDOMAIN_WINDOW", 60),
+            trusted_freq_domains=trusted_dns,
+        )
+        register_allowlist_target(dns_rule)
+
         self.rules = [
             BlocklistRule(blocklist),
             TcpFlagAnomalyRule(),
@@ -6960,14 +7004,7 @@ class RuleEngine:
                 enabled=getattr(cfg, "PAYLOAD_INSPECTION", True),
                 alert_cooldown=getattr(cfg, "PAYLOAD_ALERT_COOLDOWN_S", 60.0),
             ),
-            DnsRule(
-                entropy_threshold=getattr(cfg, "DNS_ENTROPY_THRESHOLD", 3.8),
-                max_query_len=getattr(cfg, "DNS_QUERY_MAX_LEN", 60),
-                freq_threshold=getattr(cfg, "DNS_FREQ_THRESHOLD", 20),
-                freq_window=getattr(cfg, "DNS_FREQ_WINDOW", 60),
-                subdomain_threshold=getattr(cfg, "DNS_SUBDOMAIN_THRESHOLD", 20),
-                subdomain_window=getattr(cfg, "DNS_SUBDOMAIN_WINDOW", 60),
-            ),
+            dns_rule,
             BruteForceRule(
                 threshold=getattr(cfg, "BRUTE_FORCE_THRESHOLD", 20),
                 window=getattr(cfg, "BRUTE_FORCE_WINDOW", 60),
@@ -7022,27 +7059,27 @@ class RuleEngine:
         # Pre-group rules by required protocol to avoid checking irrelevant rules.
         # Unknown or unclassified protocols fall back to evaluating all 23 rules.
         self._rules_by_proto = {
-            "TCP": [r for r in self.rules if isinstance(r, (
+            "TCP": [r for r in self.rules if type(r) in (
                 BlocklistRule, TcpFlagAnomalyRule, PortScanRule, TcpStealthScanRule,
                 SynFloodRule, DistributedSynFloodRule, PayloadRule, DnsRule,
                 BruteForceRule, SlowPortScanRule, DataExfiltrationRule, TlsAnomalyRule,
                 CleartextHttpOnTlsPortRule, TcpZeroWindowRule, NonDnsTrafficOnDnsPortRule,
                 IpFragmentAnomalyRule, IrcC2BeaconingRule
-            ))],
-            "UDP": [r for r in self.rules if isinstance(r, (
+            )],
+            "UDP": [r for r in self.rules if type(r) in (
                 BlocklistRule, UdpScanRule, UdpFloodRule, PayloadRule,
                 DnsRule, DataExfiltrationRule, NonDnsTrafficOnDnsPortRule,
                 IpFragmentAnomalyRule
-            ))],
-            "ICMP": [r for r in self.rules if isinstance(r, (
+            )],
+            "ICMP": [r for r in self.rules if type(r) in (
                 BlocklistRule, IcmpSweepRule, IcmpFloodRule, PayloadRule,
                 DataExfiltrationRule, IcmpTunnelRule, IpFragmentAnomalyRule
-            ))],
-            "ICMPV6": [r for r in self.rules if isinstance(r, (
+            )],
+            "ICMPV6": [r for r in self.rules if type(r) in (
                 BlocklistRule, IcmpSweepRule, IcmpFloodRule, PayloadRule,
                 DataExfiltrationRule, IcmpTunnelRule, IpFragmentAnomalyRule
-            ))],
-            "ARP": [r for r in self.rules if isinstance(r, (ArpSpoofRule,))],
+            )],
+            "ARP": [r for r in self.rules if type(r) is ArpSpoofRule],
         }
 
         # Bounded alert queue + durable disk spool backup
@@ -7172,7 +7209,7 @@ class RuleEngine:
             cause memory leaks or tight loops.
         """
         import queue as _queue
-        from storage.db import get_connection, init_db
+        from storage.db import init_db
 
         conn = None
         consecutive_failures = 0
@@ -7480,7 +7517,8 @@ class RuleEngine:
         if rec_type == "ARP":
             target_rules = self._rules_by_proto.get("ARP", self.rules)
         elif rec_type == "IP":
-            proto = record.get("protocol")
+            raw_proto = record.get("protocol")
+            proto = raw_proto.upper() if isinstance(raw_proto, str) else raw_proto
             target_rules = self._rules_by_proto.get(proto, self.rules)
         else:
             target_rules = self.rules

@@ -21,7 +21,7 @@ import time
 import shutil
 import tempfile
 import unittest
-from unittest.mock import patch, MagicMock
+from unittest.mock import MagicMock
 
 PROJECT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if PROJECT_DIR not in sys.path:
@@ -31,8 +31,7 @@ import config
 from storage.db import init_db, get_connection, write_alert, register_alert_persistence_hook, unregister_alert_persistence_hook
 from storage.forensics_db import init_forensics_db
 from analytics.baselines import BaselineEngine, BaselineCollector
-from notifications.outbox import NotificationOutboxManager, on_alert_persisted
-from notifications.providers import EmailProvider, TelegramProvider, WebhookProvider, SmsProvider
+from notifications.outbox import NotificationOutboxManager
 from forensics.flow_tracker import FlowTracker
 
 
@@ -85,6 +84,7 @@ class TestBaselineAndNotifications(unittest.TestCase):
         baselines = engine.get_all_baselines()
         self.assertTrue(baselines["active_flows"]["is_ready"])
         self.assertGreater(baselines["active_flows"]["sample_count"], 0)
+        self.assertGreater(baselines["active_flows"]["ewma"], 0.0)
 
         # 2. Anti-Poisoning Safeguard: Write a high severity alert to simulate an active attack
         write_alert(self.conn, {
@@ -108,16 +108,16 @@ class TestBaselineAndNotifications(unittest.TestCase):
         )
 
         # 3. Quarantine mode test
+        max_before_q = engine.get_all_baselines()["packets_per_sec"]["max_val"]
         engine.set_quarantine(True, reason="SOC Manual Freeze")
         self.assertTrue(engine.is_quarantined)
         engine.update_metric("packets_per_sec", 9999.0)
-        self.assertEqual(engine.get_all_baselines()["packets_per_sec"]["max_val"], 0.0)
+        self.assertEqual(engine.get_all_baselines()["packets_per_sec"]["max_val"], max_before_q)
         engine.set_quarantine(False)
         self.assertFalse(engine.is_quarantined)
 
         # 4. Anomaly detection after warmup
-        anomaly = engine.evaluate_anomaly("packets_per_sec", 5000.0, timestamp=2000.0)
-        # Note: packets_per_sec had 0 baseline, so evaluate anomaly with trained active_flows
+        engine.evaluate_anomaly("packets_per_sec", 5000.0, timestamp=2000.0)
         flow_anomaly = engine.evaluate_anomaly("active_flows", 500.0, timestamp=2000.0)
         self.assertTrue(flow_anomaly["is_anomaly"])
         self.assertIn("deviation_score", flow_anomaly)
@@ -145,7 +145,11 @@ class TestBaselineAndNotifications(unittest.TestCase):
         outbox._providers["telegram"].bot_token = "fake-token"
         outbox._providers["telegram"].chat_id = "12345"
 
-        # Register hook
+        # Register hook (isolate from any global hooks left by earlier dashboard tests in-process)
+        import storage.db as _db_mod
+        saved_hooks = list(_db_mod._alert_persistence_hooks)
+        _db_mod._alert_persistence_hooks.clear()
+
         def _hook(conn, alert, alert_id):
             outbox.enqueue_alert(alert, alert_id=alert_id, enabled_providers=["webhook", "email", "telegram"])
 
@@ -211,6 +215,7 @@ class TestBaselineAndNotifications(unittest.TestCase):
 
         finally:
             unregister_alert_persistence_hook(_hook)
+            _db_mod._alert_persistence_hooks[:] = saved_hooks
 
 
 if __name__ == "__main__":

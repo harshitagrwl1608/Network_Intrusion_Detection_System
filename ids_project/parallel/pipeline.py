@@ -12,11 +12,11 @@ import time
 import heapq
 import struct
 import logging
-from concurrent.futures import ThreadPoolExecutor
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor, ProcessPoolExecutor
 from typing import Any
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
-import config
 from capture.sniffer import _fast_extract, _extract, SCAPY_AVAILABLE
 from parallel.profile import resolve_performance_profile
 
@@ -120,7 +120,8 @@ class ParallelCapturePipeline:
 
     def __init__(self, rule_engine, flow_tracker=None, profile: str = "auto",
                  worker_count: int | None = None, chunk_size: int | None = None,
-                 queue_max: int | None = None, reorder_max: int | None = None):
+                 queue_max: int | None = None, reorder_max: int | None = None,
+                 execution_mode: str | None = None):
         self.rule_engine = rule_engine
         self.flow_tracker = flow_tracker
         self.profile_info = resolve_performance_profile(profile)
@@ -128,7 +129,26 @@ class ParallelCapturePipeline:
         self.workers = worker_count if worker_count is not None else self.profile_info["worker_count"]
         self.chunk_size = chunk_size if chunk_size is not None else self.profile_info["chunk_size"]
         reorder_cap = reorder_max if reorder_max is not None else self.profile_info["reorder_max"]
+        self.execution_mode = execution_mode or self.profile_info.get("execution_mode", "thread")
         self.reorder_buffer = ParallelReorderBuffer(max_size=reorder_cap)
+
+    def _select_executor(self, file_size_bytes: int):
+        """
+        Use ProcessPoolExecutor on large PCAPs when >=4 workers are available to
+        bypass Python GIL across all CPU cores; use ThreadPoolExecutor on small files
+        where process spawn latency dominates. Falls back safely if process creation fails.
+        """
+        use_proc = (
+            self.execution_mode == "process"
+            and self.workers >= 4
+            and file_size_bytes >= 2 * 1024 * 1024
+        )
+        if use_proc:
+            try:
+                return ProcessPoolExecutor(max_workers=self.workers), "process"
+            except Exception as exc:
+                logger.warning(f"ProcessPoolExecutor unavailable ({exc}); falling back to ThreadPoolExecutor")
+        return ThreadPoolExecutor(max_workers=self.workers), "thread"
 
     def replay_pcap(self, pcap_path: str) -> dict[str, Any]:
         """
@@ -137,6 +157,7 @@ class ParallelCapturePipeline:
         if not os.path.isfile(pcap_path):
             raise FileNotFoundError(f"PCAP not found: {pcap_path}")
 
+        file_size_bytes = os.path.getsize(pcap_path)
         start_time = time.time()
         with open(pcap_path, "rb") as f:
             gh = f.read(24)
@@ -157,11 +178,12 @@ class ParallelCapturePipeline:
 
             seq_id = 0
             current_chunk = []
-            futures = []
+            futures: deque = deque()
             total_packets = 0
             processed_packets = 0
 
-            with ThreadPoolExecutor(max_workers=self.workers) as executor:
+            executor, active_exec_mode = self._select_executor(file_size_bytes)
+            with executor:
                 while True:
                     hdr_bytes = f.read(16)
                     if len(hdr_bytes) < 16:
@@ -183,7 +205,7 @@ class ParallelCapturePipeline:
 
                         # Drain completed futures to avoid memory backlog
                         if len(futures) >= self.workers * 2:
-                            done_fut = futures.pop(0)
+                            done_fut = futures.popleft()
                             parsed_items = done_fut.result()
                             for s_id, rec in parsed_items:
                                 self.reorder_buffer.push(s_id, rec)
@@ -229,6 +251,7 @@ class ParallelCapturePipeline:
             "duration_seconds": duration,
             "packets_per_sec": pps,
             "workers_used": self.workers,
+            "execution_mode": active_exec_mode,
             "profile": self.profile_info["profile"],
         }
 
