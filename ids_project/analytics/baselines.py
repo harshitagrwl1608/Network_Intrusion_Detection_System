@@ -422,13 +422,21 @@ class BaselineCollector:
         # 1. Packet & byte rates
         pps = 0.0
         bps = 0.0
-        if self._metrics is not None:
-            pps = getattr(self._metrics, "_current_callback_pps", 0.0)
-            if pps <= 0.0:
-                snap = self._metrics.get_snapshot() if hasattr(self._metrics, "get_snapshot") else {}
-                pps = snap.get("current_pps", 0.0)
+        metrics_tracker = self._metrics
+        if metrics_tracker is None:
+            try:
+                from capture.metrics import get_active_metrics
+                metrics_tracker = get_active_metrics()
+            except Exception:
+                metrics_tracker = None
+        if metrics_tracker is not None:
+            pps = float(getattr(metrics_tracker, "_current_callback_pps", 0.0) or 0.0)
+            if pps <= 0.0 and hasattr(metrics_tracker, "get_snapshot"):
+                snap = metrics_tracker.get_snapshot() or {}
+                tp = snap.get("throughput") or {}
+                pps = float(tp.get("callback_pps_current", snap.get("current_pps", 0.0)) or 0.0)
 
-        # 2. Flow stats & DNS
+        # 2. Flow stats & DNS (use monotonic FlowTracker cumulative counters so pruned flows don't skew delta)
         active_flows = 0
         unique_src_ips = set()
         unique_dst_ips = set()
@@ -438,7 +446,11 @@ class BaselineCollector:
 
         if self._flow_tracker is not None:
             with getattr(self._flow_tracker, "_lock", threading.Lock()):
-                flows = list(getattr(self._flow_tracker, "_flows", {}).values())
+                active_map = getattr(self._flow_tracker, "_active_flows", None)
+                if active_map is None:
+                    active_map = getattr(self._flow_tracker, "_flows", {})
+                flows = list(active_map.values())
+                stats = getattr(self._flow_tracker, "_stats", {}) or {}
                 active_flows = len(flows)
                 for f in flows:
                     src = f.get("src_ip")
@@ -451,6 +463,10 @@ class BaselineCollector:
                         dns_queries += 1
                     total_bytes += f.get("byte_count", 0)
                     total_packets += f.get("packet_count", 0)
+                if stats.get("packets_processed", 0) > 0:
+                    total_packets = int(stats["packets_processed"])
+                if stats.get("bytes_processed", 0) > 0:
+                    total_bytes = int(stats["bytes_processed"])
 
         # If pps / bps were not from metrics, compute delta from flow counts
         if pps <= 0.0 and self._last_packets > 0:

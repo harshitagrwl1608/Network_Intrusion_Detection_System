@@ -182,7 +182,14 @@ def main(argv=None):
         logger.info("Notification outbox worker started")
 
         # ── 5. Analytics & Baseline Telemetry Collector ──
-        baseline_collector = BaselineCollector(_baseline_engine, flow_tracker=flow_tracker, conn=_worker_conn(), interval_s=5.0)
+        from capture.metrics import get_active_metrics
+        baseline_collector = BaselineCollector(
+            _baseline_engine,
+            flow_tracker=flow_tracker,
+            metrics_tracker=get_active_metrics(),
+            conn=_worker_conn(),
+            interval_s=5.0,
+        )
         baseline_collector.start()
         logger.info("Statistical baseline collector started")
 

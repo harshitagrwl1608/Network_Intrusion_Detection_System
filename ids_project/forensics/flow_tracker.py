@@ -110,6 +110,7 @@ class FlowTracker:
         self._last_prune = time.time()
         self._stats = {
             "packets_processed": 0,
+            "bytes_processed": 0,
             "flows_created": 0,
             "flows_flushed": 0,
             "alerts_correlated": 0,
@@ -180,6 +181,7 @@ class FlowTracker:
 
         with self._lock:
             self._stats["packets_processed"] += 1
+            self._stats["bytes_processed"] += pkt_len
 
             if flow_id in self._active_flows:
                 flow = self._active_flows[flow_id]
@@ -207,6 +209,9 @@ class FlowTracker:
                     "protocol": str(protocol),
                     "packet_count": 1,
                     "byte_count": pkt_len,
+                    "_flushed_packets": 0,
+                    "_flushed_bytes": 0,
+                    "_flushed_alerts": 0,
                     "tcp_flags": None,
                     "interface": record.get("interface"),
                     "src_mac": record.get("src_mac"),
@@ -340,18 +345,43 @@ class FlowTracker:
             pass
 
     def _flush_flow_locked(self, flow: dict):
-        """Internal helper to enqueue a flow upsert off the capture hot path."""
+        """Enqueue only incremental packet/byte/alert deltas so repeated flushes never double-count."""
         if not self._conn:
             return
+        cur_pkts = int(flow.get("packet_count", 0) or 0)
+        cur_bytes = int(flow.get("byte_count", 0) or 0)
+        cur_alerts = int(flow.get("alert_count", 0) or 0)
+        flushed_pkts = int(flow.get("_flushed_packets", 0) or 0)
+        flushed_bytes = int(flow.get("_flushed_bytes", 0) or 0)
+        flushed_alerts = int(flow.get("_flushed_alerts", 0) or 0)
+
+        delta_pkts = max(0, cur_pkts - flushed_pkts)
+        delta_bytes = max(0, cur_bytes - flushed_bytes)
+        delta_alerts = max(0, cur_alerts - flushed_alerts)
+
         flow_copy = flow.copy()
+        flow_copy.pop("_flushed_packets", None)
+        flow_copy.pop("_flushed_bytes", None)
+        flow_copy.pop("_flushed_alerts", None)
+        flow_copy["packet_count"] = delta_pkts
+        flow_copy["byte_count"] = delta_bytes
+        flow_copy["alert_count"] = delta_alerts
+
+        persisted = False
         try:
             self._write_queue.put_nowait(("flow", flow_copy))
+            persisted = True
         except Exception:
             try:
                 upsert_network_flow(self._conn, flow_copy)
                 self._stats["flows_flushed"] += 1
+                persisted = True
             except Exception as exc:
                 logger.warning(f"Flow flush error ({flow.get('flow_id')}): {exc}")
+        if persisted:
+            flow["_flushed_packets"] = cur_pkts
+            flow["_flushed_bytes"] = cur_bytes
+            flow["_flushed_alerts"] = cur_alerts
 
     def stop(self):
         """Stop background persistence worker thread cleanly."""

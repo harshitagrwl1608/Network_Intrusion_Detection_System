@@ -1567,10 +1567,11 @@ class DistributedSynFloodRule:
                 packet_times, sources = state
             if packet_times and now < packet_times[-1]:
                 return None
-            packet_times = deque(ts for ts in packet_times
-                                 if 0 <= now - ts <= self.window)
-            sources = OrderedDict((host, ts) for host, ts in sources.items()
-                                  if 0 <= now - ts <= self.window)
+            cutoff = now - self.window
+            while packet_times and packet_times[0] < cutoff:
+                packet_times.popleft()
+            while sources and next(iter(sources.values())) < cutoff:
+                sources.popitem(last=False)
             packet_times.append(now)
             if len(packet_times) > self.threshold:
                 packet_times.popleft()
@@ -7058,27 +7059,27 @@ class RuleEngine:
         # Pre-group rules by required protocol to avoid checking irrelevant rules.
         # Unknown or unclassified protocols fall back to evaluating all 23 rules.
         self._rules_by_proto = {
-            "TCP": [r for r in self.rules if isinstance(r, (
+            "TCP": [r for r in self.rules if type(r) in (
                 BlocklistRule, TcpFlagAnomalyRule, PortScanRule, TcpStealthScanRule,
                 SynFloodRule, DistributedSynFloodRule, PayloadRule, DnsRule,
                 BruteForceRule, SlowPortScanRule, DataExfiltrationRule, TlsAnomalyRule,
                 CleartextHttpOnTlsPortRule, TcpZeroWindowRule, NonDnsTrafficOnDnsPortRule,
                 IpFragmentAnomalyRule, IrcC2BeaconingRule
-            ))],
-            "UDP": [r for r in self.rules if isinstance(r, (
+            )],
+            "UDP": [r for r in self.rules if type(r) in (
                 BlocklistRule, UdpScanRule, UdpFloodRule, PayloadRule,
                 DnsRule, DataExfiltrationRule, NonDnsTrafficOnDnsPortRule,
                 IpFragmentAnomalyRule
-            ))],
-            "ICMP": [r for r in self.rules if isinstance(r, (
+            )],
+            "ICMP": [r for r in self.rules if type(r) in (
                 BlocklistRule, IcmpSweepRule, IcmpFloodRule, PayloadRule,
                 DataExfiltrationRule, IcmpTunnelRule, IpFragmentAnomalyRule
-            ))],
-            "ICMPV6": [r for r in self.rules if isinstance(r, (
+            )],
+            "ICMPV6": [r for r in self.rules if type(r) in (
                 BlocklistRule, IcmpSweepRule, IcmpFloodRule, PayloadRule,
                 DataExfiltrationRule, IcmpTunnelRule, IpFragmentAnomalyRule
-            ))],
-            "ARP": [r for r in self.rules if isinstance(r, (ArpSpoofRule,))],
+            )],
+            "ARP": [r for r in self.rules if type(r) is ArpSpoofRule],
         }
 
         # Bounded alert queue + durable disk spool backup
@@ -7516,7 +7517,8 @@ class RuleEngine:
         if rec_type == "ARP":
             target_rules = self._rules_by_proto.get("ARP", self.rules)
         elif rec_type == "IP":
-            proto = record.get("protocol")
+            raw_proto = record.get("protocol")
+            proto = raw_proto.upper() if isinstance(raw_proto, str) else raw_proto
             target_rules = self._rules_by_proto.get(proto, self.rules)
         else:
             target_rules = self.rules
