@@ -197,13 +197,13 @@ NetGuard's detection efficacy is verified across multiple empirical tiers:
 
 1. **Unit & Regression Suite:** **1,078 passed, 15 skipped, and 630 subtests passed** in GitHub Actions on `main` (CI run [#161](https://github.com/harshitagrwl1608/Network_Intrusion_Detection_System/actions/runs/46479093483)).
 2. **Controlled Synthetic Scenarios:** **42 / 42** attack scenarios detected and **0 alerts on the synthetic benign fixture** (`run_eval.py`). This is a fixture result, not a claim of zero false positives on arbitrary live networks.
-3. **Multi-Dataset Ground-Truth Benchmark (22 PCAPs, 3.24 GiB, 37.5M packets):**
-   - Replay across GeNIS, CICIoT2023, CTU-IoT-23, Wireshark sample captures, and Fox-IT Log4Shell honeypots (582 total alerts reconciled across 156 flow TPs, 137 benign FPs, 26 unscorable, 263 scenario-level, and 0 unmatched).
+3. **Historical Multi-Dataset Ground-Truth Benchmark (22 PCAPs, 3.24 GiB, 37.5M packets):**
+   - Historical replay across GeNIS, CICIoT2023, CTU-IoT-23, Wireshark samples, and Fox-IT Log4Shell honeypots: 582 alerts reconciled into 156 flow-level TPs, 137 benign FPs, 26 unscorable, 263 scenario-level, and 0 unmatched. The benchmark snapshot predates the latest tuning and is not a fresh run on current `main`.
    - **156 Flow True Positives** verified against published 5-tuple ground-truth labels.
    - **263 scenario-level alerts** occurred in attack-labelled captures. Individual alert-to-ground-truth attribution is unavailable for these captures, so they are not counted as flow-verified true positives.
    - Detailed per-rule confusion matrices and throughput statistics recorded in [docs/EVALUATION_RESULTS.md](docs/EVALUATION_RESULTS.md).
-4. **DPI Hardening Verification (6 Evaluated Captures):**
-   - **Benign FP Elimination:** Reduced false-positive SQLi alerts in benign email/web browsing (`genis_benign_user_activity`) from **8 to 0 (-100% FP elimination)**.
+4. **Historical DPI Hardening Verification (6 Evaluated Captures):**
+   - **Benign FP Reduction:** In the evaluated benign email/web capture (`genis_benign_user_activity`), the hardening change reduced SQLi false alerts from **8 to 0**. This is a capture-specific before/after result.
    - **Capture-Specific Attack Verification:**
      - `ciciot_sqli`: **48 alerts** (`PAYLOAD_HIT` SQL injection).
      - `ciciot_xss`: **19 alerts** (`PAYLOAD_HIT` cross-site scripting).
