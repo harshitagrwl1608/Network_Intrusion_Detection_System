@@ -4,23 +4,19 @@
 
 ## 1. Test Suite Overview
 
-The test suite contains **854 tests** across **42 test modules** (43 entries in `ids_project/tests/`,
-counting one `__pycache__` directory). Tests are grouped into two categories:
+The latest GitHub Actions run on `main` (CI run [#161](https://github.com/harshitagrwl1608/Network_Intrusion_Detection_System/actions/runs/46479093483), November 30, 2026) completed with **1,078 passed, 15 skipped, and 630 subtests passed**. The suite covers detection rules, packet extraction, persistence, dashboard APIs, notification delivery, forensics, replay, and evaluation.
 
-| Category | Count | Description |
-|---|---|---|
-| Synthetic unit tests | ~780 | Rule logic, edge cases, benign suppression, evasion resistance |
-| Integration / PCAP tests | ~74 | Replay-based, ground-truth validation, evaluation pipeline |
+These figures are a snapshot from that CI run and will change as the suite evolves.
 
 **Run all tests:**
 ```bash
 python3 -m pytest ids_project/tests/ -q
-# Expected: 854 passed
+# Latest verified main CI snapshot: 1,078 passed, 15 skipped, 630 subtests
 ```
 
 ---
 
-## 2. Test Modules
+## 2. Representative Test Modules
 
 | Module | Focus |
 |---|---|
@@ -80,7 +76,7 @@ then verifies that **zero false positives** fire against benign traffic (`ids_pr
 python3 ids_project/evaluation/run_eval.py
 ```
 
-**Expected output summary:**
+**Synthetic evaluation fixture output summary:**
 ```
 Total attack alerts:    42
 Total FP_benign alerts: 0
