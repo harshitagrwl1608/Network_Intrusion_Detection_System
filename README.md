@@ -2,11 +2,11 @@
 
 > **A Lightweight, First-Principles Network Intrusion Detection System with Plain-Language SOC Visualization**
 
-[![Status](https://img.shields.io/badge/Tests-1078%20Passed-brightgreen.svg?style=flat-square)](ids_project/tests/)
+[![Status](https://img.shields.io/badge/Tests-1078%20Passed-brightgreen.svg?style=flat-square)](https://github.com/harshitagrwl1608/Network_Intrusion_Detection_System/actions/runs/46479093483)
 [![Python](https://img.shields.io/badge/Python-3.11%2B-blue.svg?style=flat-square&logo=python)](https://python.org)
 [![Rules](https://img.shields.io/badge/Rules-23%20Evidence--Driven-orange.svg?style=flat-square)](docs/DETECTION_ENGINE.md)
 [![DPI](https://img.shields.io/badge/DPI-HttpParser%20%7C%2018%20Signatures-blueviolet.svg?style=flat-square)](docs/DETECTION_ENGINE.md#12-payload_hit)
-[![Capture](https://img.shields.io/badge/Capture-Scapy%20%7C%20Fast%20Binary%20PCAP-red.svg?style=flat-square)](docs/ARCHITECTURE.md)
+[![Capture](https://img.shields.io/badge/Capture-AF_PACKET%20%7C%20Scapy%20Fallback-red.svg?style=flat-square)](docs/ARCHITECTURE.md)
 [![Web UI](https://img.shields.io/badge/Dashboard-Flask%203.0%2B%20%7C%20SSE-green.svg?style=flat-square&logo=flask)](ids_project/dashboard/)
 [![Storage](https://img.shields.io/badge/Storage-SQLite%20%2F%20PostgreSQL-informational.svg?style=flat-square&logo=postgresql)](ids_project/storage/db.py)
 [![License](https://img.shields.io/badge/License-MIT-lightgrey.svg?style=flat-square)](LICENSE)
