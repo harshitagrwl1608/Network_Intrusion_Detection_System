@@ -3,7 +3,7 @@
 > [!IMPORTANT]
 > **Scientific Integrity & Scope Note**:
 > This document distinguishes clearly between four different tiers of testing and evaluation:
-> 1. **Unit & Regression Testing** — synthetic and isolated assertion verification (854 tests passing).
+> 1. **Unit & Regression Testing** — the latest main CI run reports 1,078 passed, 15 skipped, and 630 subtests passed (November 30, 2026).
 > 2. **Controlled Synthetic Scenarios** — deterministic scenario evaluation via `run_eval.py` (42 scenarios).
 > 3. **Multi-Dataset Ground-Truth Benchmark** — large-scale PCAP replay across 22 network captures (3.24 GiB, 37.5 million packets).
 > 4. **DPI Hardening Verification** — targeted before-and-after analysis of the `PAYLOAD_HIT` engine across 6 key captures.
@@ -19,9 +19,9 @@
 
 The automated test suite in `ids_project/tests/` provides baseline regression protection across all engine components, detection rules, and utility modules.
 
-- **Total Test Modules:** 42 test modules
-- **Total Tests:** 854 passed (0 failed, 0 skipped, 630 subtests passed)
-- **Execution Time:** ~98 seconds (Python 3.14 on Linux 6.x)
+- **Latest CI Run:** [GitHub Actions #161](https://github.com/harshitagrwl1608/Network_Intrusion_Detection_System/actions/runs/46479093483)
+- **Result:** 1,078 passed, 15 skipped, 630 subtests passed
+- **Execution Time:** 166.35 seconds on the GitHub Actions Python 3.11 runner
 - **Command:** `python3 -m pytest ids_project/tests -q`
 
 ### Coverage by Component
@@ -64,7 +64,9 @@ The synthetic evaluation proves that when isolated, pristine attack packets matc
 
 ---
 
-## 3. Evaluation Tier 3: 22-PCAP Multi-Dataset Ground-Truth Benchmark
+## 3. Evaluation Tier 3: Historical 22-PCAP Multi-Dataset Ground-Truth Benchmark
+
+> The 22-PCAP figures below are the integrity-corrected benchmark snapshot recorded at the commits cited in the provenance section. They are not a fresh rerun on the November 30, 2026 main commit.
 
 The comprehensive benchmark assesses NetGuard against official publisher ground truth across **37.5 million wire packets** and **3.243 GiB** of network traffic across 22 captures.
 
