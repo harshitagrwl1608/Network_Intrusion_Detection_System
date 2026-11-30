@@ -3,9 +3,9 @@
 > [!IMPORTANT]
 > **Scientific Integrity & Scope Note**:
 > This document distinguishes clearly between four different tiers of testing and evaluation:
-> 1. **Unit & Regression Testing** — the latest main CI run reports 1,078 passed, 15 skipped, and 630 subtests passed (November 30, 2026).
-> 2. **Controlled Synthetic Scenarios** — deterministic scenario evaluation via `run_eval.py` (42 scenarios).
-> 3. **Multi-Dataset Ground-Truth Benchmark** — large-scale PCAP replay across 22 network captures (3.24 GiB, 37.5 million packets).
+> 1. **Unit & Regression Testing** — **1,084 passed, 14 skipped, and 630 subtests passed** locally with Selenium/Chromium (`1,078 passed, 15 skipped, 630 subtests passed` on headless CI run [#161](https://github.com/harshitagrwl1608/Network_Intrusion_Detection_System/actions/runs/46479093483)).
+> 2. **Controlled Synthetic Scenarios** — deterministic scenario evaluation via `run_eval.py` (42 scenarios across all 23 detection rules, `100.0%` precision/recall, `0` false positives on benign fixture).
+> 3. **Multi-Dataset Ground-Truth Benchmark** — historical PCAP replay across 22 network captures (3.24 GiB, 37.5 million packets).
 > 4. **DPI Hardening Verification** — targeted before-and-after analysis of the `PAYLOAD_HIT` engine across 6 key captures.
 >
 > **Core Caveats**:
@@ -19,9 +19,8 @@
 
 The automated test suite in `ids_project/tests/` provides baseline regression protection across all engine components, detection rules, and utility modules.
 
-- **Latest CI Run:** [GitHub Actions #161](https://github.com/harshitagrwl1608/Network_Intrusion_Detection_System/actions/runs/46479093483)
-- **Result:** 1,078 passed, 15 skipped, 630 subtests passed
-- **Execution Time:** 166.35 seconds on the GitHub Actions Python 3.11 runner
+- **Local Full Run (`antigravity/dashboard-forensics`):** **1,084 passed, 14 skipped, 630 subtests passed** (including all 6 Selenium/Chromium browser E2E tests in `test_browser_acceptance.py`; skips are live PostgreSQL `54333` and unmounted external datasets).
+- **Latest CI Run:** [GitHub Actions #161](https://github.com/harshitagrwl1608/Network_Intrusion_Detection_System/actions/runs/46479093483) — **1,078 passed, 15 skipped, 630 subtests passed** in `166.35s` on Python 3.11 (Selenium tests skip when Chrome is absent).
 - **Command:** `python3 -m pytest ids_project/tests -q`
 
 ### Coverage by Component
@@ -39,8 +38,8 @@ The automated test suite in `ids_project/tests/` provides baseline regression pr
 ## 2. Evaluation Tier 2: Controlled Synthetic Scenario Evaluation (`run_eval.py`)
 
 NetGuard includes a standalone deterministic evaluation harness ([`ids_project/evaluation/run_eval.py`](../ids_project/evaluation/run_eval.py)) that replays two synthetic capture files:
-1. `ids_project/data/test_attacks.pcap`: 42 purpose-built attack sequences covering 15 rule types.
-2. `ids_project/data/test_benign.pcap`: Benign baseline traffic exercising normal web, DNS, and ICMP patterns.
+1. `ids_project/data/test_attacks.pcap`: 42 purpose-built attack scenarios (1,175 packets) covering **all 23 registered detection rules**.
+2. `ids_project/data/test_benign.pcap`: Benign baseline traffic (837 packets) exercising normal web, DNS, and ICMP patterns.
 
 **Command:**
 ```bash
@@ -50,13 +49,14 @@ python3 ids_project/evaluation/run_eval.py
 ### Empirical Results
 
 ```
-======================================================================
-  NETGUARD IDS SYNTHETIC EVALUATION RESULTS
-======================================================================
-  Total attack alerts:    42
-  Total FP_benign alerts: 0
-  [OK] Zero false positives on benign traffic.
-======================================================================
+  Scenarios (labelled)               :   42
+  True Positives (TP)                :   42
+  False Negatives (FN)               :    0
+  FP_attack (unmatched attack alerts):    0
+  FP_benign (alerts on benign PCAP)  :    0
+  Precision [TP/(TP+FP_atk+FP_ben)]: 100.0%
+  Recall    [TP/(TP+FN)]            : 100.0%
+  F1                                : 100.0%
 ```
 
 **Interpretation:**
@@ -181,15 +181,24 @@ The NetGuard evaluation reporting standard ([`docs/evaluation/REPORTING_STANDARD
 
 ## 6. Performance & Throughput Observations
 
-All throughput measurements were performed on standard commodity developer workstations (x86_64, Linux 6.x, single-threaded Python execution):
+Measured on Linux x86_64 (4 logical cores, Python 3.14.8, `balanced-dynamic` 3-worker auto profile) on `8461498`:
 
-- **Synthetic Replay:** ~15,000 to 22,000 packets/second.
-- **Fast Binary Replay (classic pcap):** 11,000 to 20,000 packets/second (e.g. `genis_attack_dos_icmp` processed 15,000,000 packets in 745 seconds $\approx$ 20,120 pps).
-- **Full Scapy DPI Parsing (pcapng / complex HTTP):** 2,000 to 6,000 packets/second.
+| Benchmark | Baseline (Scapy) | Optimized Path | Speedup |
+|---|---:|---:|---:|
+| **Packet Extraction (`test_attacks.pcap`, 1,175 pkts)** | `3,920.4 pps` (`0.300s`) | Binary `_fast_extract`: `53,329.5 pps` (`0.022s`)<br>Hybrid `_hybrid_extract_raw`: `44,002.9 pps` (`0.027s`) | **13.60x**<br>**11.22x** |
+| **Packet Extraction (`traffic.pcap`, 12,000 pkts)** | `4,108.2 pps` (`2.921s`) | Binary `_fast_extract`: `43,886.8 pps` (`0.273s`)<br>Hybrid `_hybrid_extract_raw`: `50,396.8 pps` (`0.238s`) | **10.68x**<br>**12.27x** |
+| **End-to-End 23-Rule Replay (`test_attacks.pcap`, 42 alerts)** | `441.8 pps` (`2.660s`) | Fast binary sequential: `951.5 pps` (`1.235s`)<br>`ParallelCapturePipeline` (`auto`, 3w): `966.3 pps` (`1.216s`) | **2.15x**<br>**2.19x** |
+| **End-to-End 23-Rule Replay (`traffic.pcap`, 12,000 pkts)** | `932.8 pps` (`12.865s`) | Fast binary sequential: `4,666.4 pps` (`2.572s`)<br>`ParallelCapturePipeline` (`balanced`, 2w): `4,861.8 pps` (`2.468s`)<br>`ParallelCapturePipeline` (`auto`, 3w): `5,603.9 pps` (`2.141s`) | **5.00x**<br>**5.21x**<br>**6.01x** |
+| **Live Hot-Path (`Extract + FlowTracker + 23 Rules`, 12,000 frames)** | Scapy callback loop: `2,115.3 pps`<br>Avg `385.1 µs` / p95 `803.7 µs` | `AF_PACKET` hybrid loop (mock raw socket): `3,746.6 pps`<br>Avg `172.6 µs` / p95 `178.7 µs` | **1.77x throughput**<br>**2.23x avg / 4.50x p95 latency** |
+
+Historical single-threaded baselines from earlier benchmark runs:
+- **Fast Binary Replay (15M-packet GeNIS ICMP DoS):** `20,120 pps` (`15,000,000` packets in `745s`).
+- **Controlled `veth` 12,000 PPS Live Scapy Baseline** (`results/live_12k_benchmark/LIVE_12K_PROCESSING_REPORT.md`): `561.4 pps` (`563.46 µs` avg latency, `969.49 µs` p95 over 60s), demonstrating the bottleneck addressed by the `AF_PACKET` hybrid ring and `_hybrid_extract_raw` fast path.
 
 ### Memory & State Stability
 
 - Memory usage remains bounded during multi-gigabyte replays due to `OrderedDict` LRU caches and explicit periodic `prune_stale(now)` cycles.
+- `FlowTracker` defers `raw_bytes.hex()` materialization until alert context packets are flushed and writes incremental flow count deltas.
 - Long-running multi-hour replays (e.g. 15M packet ICMP DoS) exhibited flat resident memory profiles without memory leaks.
 
 ---

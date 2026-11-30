@@ -62,19 +62,24 @@ It operates by inspecting individual packets as they arrive (live capture or PCA
 
 | Module | Responsibility |
 |---|---|
-| `ids_project/main.py` | Entry point. Starts analysis loop, sniffer, and Flask dashboard as threads. |
-| `ids_project/config.py` | All configuration variables — thresholds, paths, feature flags. Reads from environment or `.env`. |
-| `ids_project/capture/sniffer.py` | Linux AF_PACKET hybrid live capture with Scapy fallback, packet normalization, and PCAP replay support. |
-| `ids_project/engine/rules.py` | All 23 detection rules and `RuleEngine`. 7500+ lines. |
+| `ids_project/main.py` | Entry point (`--sniffer-only` / `--dashboard-only` supported). Starts analysis, sniffer, baseline, outbox, DNS allowlist sync, and Flask dashboard threads with per-worker SQLite WAL connections. |
+| `ids_project/config.py` | All configuration variables — thresholds, paths, DNS allowlist settings, dashboard auth/CSRF, feature flags. Reads from environment or `.env`. |
+| `ids_project/capture/sniffer.py` | Linux `AF_PACKET` hybrid live capture (`_run_af_packet_capture`, `_hybrid_extract_raw`, adaptive batching) with Scapy fallback, `_fast_extract`, and PCAP replay. |
+| `ids_project/capture/metrics.py` | Lock-free `PacketProcessingMetrics` tracking callback/extraction/engine PPS, latency ring percentiles, parser mode (`fast` vs `scapy_fallback`), queue drops, and kernel drops. |
+| `ids_project/engine/rules.py` | All 23 detection rules and `RuleEngine` (`_rules_by_proto` dispatch, exact-type routing, bounded `OrderedDict` state). |
 | `ids_project/engine/http_parser.py` | `HttpParser` — parses raw TCP payloads into HTTP messages for DPI context. Used by `PayloadRule`. |
+| `ids_project/engine/dns_allowlist.py` | Auto-refreshed CISA `.gov` + CIRCL/MISP warninglist allowlist for `DNS_FREQ` suppression, stripping multi-tenant SaaS suffixes (`appspot.com`, `firebaseio.com`, etc.) with hot reload. |
 | `ids_project/engine/blocklist.py` | Loads and updates the IP blocklist from feodotracker.abuse.ch. |
-| `ids_project/storage/db.py` | SQLite schema (`init_db`), `write_alert`, `upsert_device`, `prune_old_alerts`. |
+| `ids_project/forensics/flow_tracker.py` | Bidirectional 5-tuple flow tracker with deferred `raw_hex` materialization and incremental flow delta flushing. |
+| `ids_project/parallel/pipeline.py` & `profile.py` | Hardware-aware `ThreadPoolExecutor`/`ProcessPoolExecutor` packet parsing with `ParallelReorderBuffer`. |
+| `ids_project/storage/db.py` & `forensics_db.py` | SQLite WAL (`PRAGMA journal_mode=WAL`) / PostgreSQL schema (`init_db`), async writer with disk spooling, forensics & outbox tables. |
+| `ids_project/analytics/reverse_dns.py` & `baselines.py` | Bounded LRU `ReverseDNSResolver` (background workers) and `BaselineEngine` / `BaselineCollector` (Median/MAD/EWMA). |
 | `ids_project/analysis/aggregator.py` | Plain-language threat-level summary. Runs periodically. |
-| `ids_project/dashboard/app.py` | Flask REST API for the alert dashboard. |
+| `ids_project/dashboard/app.py` | Flask REST API + SSE stream with per-thread WAL SQLite connections and non-blocking GeoIP/rDNS enrichment. |
 | `ids_project/evaluation/replay.py` | Deterministic PCAP replay engine with `ReplayClock` and `ReplayTrackingEngine`. |
 | `ids_project/evaluation/run_eval.py` | Synthetic scenario evaluation: 42 attack scenarios + benign suppression check. |
 | `ids_project/evaluation/reporting/` | `contract.py` (models), `builder.py` (report builder), `validator.py` (11-gate validator). |
-| `ids_project/data/` | Synthetic test PCAPs (`test_attacks.pcap`, `test_benign.pcap`) and blocklist data. |
+| `ids_project/data/` | Synthetic test PCAPs (`test_attacks.pcap`, `test_benign.pcap`), blocklist, and cached verified DNS allowlist (`dns_allowlist_cache.json`). |
 
 ---
 
@@ -244,9 +249,11 @@ NetGuard separates packet inspection from persistence to maintain high capture t
 - The alert writer automatically recovers and replays spooled alerts once database pressure subsides.
 - On shutdown, `RuleEngine.shutdown()` waits for in-flight queue items to flush, drains spooled records, and logs accounting statistics (`alert_writes`, `alerts_spooled`, `alerts_dropped`).
 
-### 8.3 Device Inventory Persistence
+### 8.3 Device Inventory & Dashboard Concurrency
 - Communicating devices are tracked with a 5-minute deduplication refresh window (`_device_refresh_s = 300`) and bounded memory cap (65,536 keys).
 - Device updates are enqueued to a separate `_device_queue` and drained asynchronously by `_device_writer_loop`.
+- SQLite connections enable `PRAGMA journal_mode = WAL`, `PRAGMA synchronous = NORMAL`, and `PRAGMA busy_timeout = 60000`. Both `main.py` workers and Flask request threads use dedicated per-thread connections (`_get_thread_conn`), preventing lock contention when running single-process or split `--sniffer-only` / `--dashboard-only`.
+- Dashboard alert/detail routes never block on external GeoIP (`_GEO_CACHE` / `_GEO_NEG_CACHE` / background `_GEO_EXECUTOR`) or reverse DNS (`ReverseDNSResolver`) lookups; unresolved public IPs return `pending` immediately and resolve asynchronously in bounded `OrderedDict` LRU caches.
 
 ### 8.4 Thread Safety & State Invariants
 - Each stateful rule maintains its own internal sliding-window history using `collections.OrderedDict`.

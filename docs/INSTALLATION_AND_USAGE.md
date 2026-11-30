@@ -69,6 +69,10 @@ sudo python3 main.py
 
 # Override interface inline
 IDS_INTERFACE=wlan0 sudo -E python3 main.py
+
+# Or run capture and dashboard as separate processes (SQLite WAL mode)
+sudo python3 main.py --sniffer-only
+python3 main.py --dashboard-only
 ```
 
 The dashboard is available at `http://127.0.0.1:5000` by default.
@@ -106,7 +110,8 @@ editcap -F pcap input.pcapng output.pcap
 
 ## 5. Running the Test Suite
 
-The latest GitHub Actions run on `main` (CI run [#161](https://github.com/harshitagrwl1608/Network_Intrusion_Detection_System/actions/runs/46479093483), November 30, 2026) completed with **1,078 passed, 15 skipped, and 630 subtests passed**. The result is a CI snapshot and will change as tests are added.
+- **Local Full Verification (`antigravity/dashboard-forensics`):** **1,084 passed, 14 skipped, and 630 subtests passed** (including 6 Selenium/Chromium browser acceptance tests).
+- **Latest Headless CI Run (`main`, [CI run #161](https://github.com/harshitagrwl1608/Network_Intrusion_Detection_System/actions/runs/46479093483)):** **1,078 passed, 15 skipped, and 630 subtests passed**. Local results vary with optional dependencies (Chrome/Selenium, live PostgreSQL `54333`, or external dataset mounts).
 
 ```bash
 cd /path/to/Network_Intrusion_Detection_System
@@ -120,8 +125,6 @@ python3 -m pytest ids_project/tests/test_payload_detection.py -v
 # Run with verbose output
 python3 -m pytest ids_project/tests/ -v --tb=short
 ```
-
-Latest verified CI snapshot: `1,078 passed, 15 skipped, 630 subtests passed`. Local results may differ with Python version, optional dependencies, or environment.
 
 ---
 

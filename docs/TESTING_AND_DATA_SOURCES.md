@@ -4,14 +4,13 @@
 
 ## 1. Test Suite Overview
 
-The latest GitHub Actions run on `main` (CI run [#161](https://github.com/harshitagrwl1608/Network_Intrusion_Detection_System/actions/runs/46479093483), November 30, 2026) completed with **1,078 passed, 15 skipped, and 630 subtests passed**. The suite covers detection rules, packet extraction, persistence, dashboard APIs, notification delivery, forensics, replay, and evaluation.
-
-These figures are a snapshot from that CI run and will change as the suite evolves.
+- **Full Local Verification (`antigravity/dashboard-forensics`):** **1,084 passed, 14 skipped, and 630 subtests passed** (including all 6 Selenium/Chromium browser acceptance tests in `test_browser_acceptance.py`).
+- **Headless GitHub Actions CI (`main`, [CI run #161](https://github.com/harshitagrwl1608/Network_Intrusion_Detection_System/actions/runs/46479093483)):** **1,078 passed, 15 skipped, and 630 subtests passed** (browser acceptance skips cleanly when Selenium/Chrome is unavailable).
+- **Skipped Tests Scope:** Skips occur when optional local resources are absent (live PostgreSQL 18 test instance on port `54333`, external benchmark drive mount, or Chrome/Selenium in headless CI).
 
 **Run all tests:**
 ```bash
 python3 -m pytest ids_project/tests/ -q
-# Latest verified main CI snapshot: 1,078 passed, 15 skipped, 630 subtests
 ```
 
 ---
@@ -24,17 +23,23 @@ python3 -m pytest ids_project/tests/ -q
 | `test_alert_evidence_schema.py` | Validates alert `evidence_json` schema completeness |
 | `test_alert_persistence.py` | SQLite write, read, dedup (idempotency_key) correctness |
 | `test_blocklist_path_handling.py` | Blocklist load, missing file, stale refresh |
+| `test_browser_acceptance.py` | Real headless Chromium E2E acceptance suite across Overview SSE, Traffic KQL/CIDR, Threat Hunting, PCAP upload/replay, Case notes, and Settings |
+| `test_case_management_lifecycle.py` | Incident case lifecycle, alert linking, notes, and HTML case export |
 | `test_ciciot2023_inventory.py` | CICIoT2023 PCAP inventory and hash verification |
 | `test_clear_http_tls.py` | `CLEAR_HTTP_ON_TLS_PORT` detection and benign suppression |
 | `test_compare.py` | Side-by-side rule comparison utilities |
+| `test_credential_encryption.py` | Fail-closed credential encryption (`enc:v1`/`enc:v2`), key independence, migration |
 | `test_dashboard_api.py` | Flask REST API endpoint tests |
+| `test_dashboard_nonblocking_concurrency.py` | Non-blocking GeoIP/rDNS, WAL per-thread DB connections, deferred `raw_hex`, overview & hunting bundles |
 | `test_data_exfiltration.py` | `DATA_EXFIL` threshold and web-traffic exemption |
 | `test_dataset_hash_verify.py` | SHA-256 hash verification for all benchmark datasets |
 | `test_db_migration.py` | SQLite schema migration forward compatibility |
-| `test_dns_and_arp_detection.py` | `DNS_ANOMALY` subtypes and `ARP_SPOOF` |
+| `test_dns_and_arp_detection.py` | `DNS_ANOMALY` subtypes, verified CISA/MISP DNS allowlist anti-evasion, and `ARP_SPOOF` |
+| `test_email_pipeline.py` & `test_report_email.py` | SMTP TLS modes, recipient validation, durable outbox claims, Generate & Email reports |
 | `test_evaluation_artifacts.py` | Evaluation report artifact schema validation |
 | `test_evaluation_pipeline.py` | End-to-end evaluation pipeline (`run_eval.py`) |
 | `test_finite_rule_timestamps.py` | Guards against `NaN` and `Inf` timestamps entering rules |
+| `test_forensics_and_dashboard_upgrade.py` | Flow tracking, KQL, PCAP retention, and parallel reconciliation |
 | `test_ground_truth_benchmark.py` | Ground-truth matching and flow deduplication logic |
 | `test_holdout_pipeline.py` | Holdout dataset registry and tracking |
 | `test_icmp_flood.py` | `ICMP_FLOOD` threshold and flood window |
@@ -42,6 +47,9 @@ python3 -m pytest ids_project/tests/ -q
 | `test_icmp_tunnel.py` | `ICMP_TUNNEL` entropy and size thresholds |
 | `test_ip_fragment_anomaly.py` | `IP_FRAGMENT_ANOMALY` Teardrop and overlap detection |
 | `test_irc_c2_beaconing.py` | `IRC_C2_BEACONING` beaconing pattern detection |
+| `test_kql_query_engine.py` & `test_kql_subnets_and_semantics.py` | KQL parser, CIDR subnet matching, SQL safety |
+| `test_live_capture_metrics.py` | Live capture `PacketProcessingMetrics`, `AF_PACKET` hybrid extraction parity, adaptive modes, dynamic scaling |
+| `test_live_flow_and_raw_pcap.py` | Live flow delta flushing, deferred `raw_hex`, and PCAP retention slicing |
 | `test_memory_and_lru_bounds.py` | LRU eviction, `OrderedDict` bounding, memory leak prevention |
 | `test_new_rules_cycle8.py` | Integration tests for newer rules (SYN_FLOOD RST, DISTRIBUTED_SYN_FLOOD, BRUTE_FORCE, SLOW_PORT_SCAN) |
 | `test_non_dns_on_dns_port.py` | `NON_DNS_TRAFFIC_ON_DNS_PORT` protocol detection |
@@ -165,10 +173,10 @@ The following PCAPs are committed to the repository for unit testing and evaluat
 
 | File | Location | Purpose |
 |---|---|---|
-| `test_attacks.pcap` | `ids_project/data/` | 42 synthetic attack scenarios for `run_eval.py` |
-| `test_benign.pcap` | `ids_project/data/` | Benign traffic for FP verification in `run_eval.py` |
-| `test.pcap` | Repository root | Small test capture (legacy, do not remove) |
-| `test2.pcap` | Repository root | Small test capture (legacy, do not remove) |
+| `test_attacks.pcap` | `ids_project/data/` | 42 synthetic attack scenarios (1,175 packets) for `run_eval.py` |
+| `test_benign.pcap` | `ids_project/data/` | Benign baseline traffic (837 packets) for FP verification in `run_eval.py` |
+
+*(Any local `test.pcap` / `test2.pcap` files in the repository root are gitignored scratch captures.)*
 
 > [!CAUTION]
 > Do not add real-world network captures from your own infrastructure to the repository.

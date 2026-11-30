@@ -277,8 +277,13 @@ TCP payloads are parsed by `HttpParser` to determine protocol context, then matc
 | `DNS_DGA` | High entropy domain label | Shannon entropy of longest label > `DNS_ENTROPY_THRESHOLD` (3.8 bits/char) |
 | `DNS_TUNNEL` | Very long DNS label | Label length > `DNS_QUERY_MAX_LEN` (60 chars) |
 | `DNS_COVERT_CHANNEL` | Hex/base64 encoding in labels | Hexadecimal or base64 patterns in DNS labels |
-| `DNS_FREQ` | High query rate | > `DNS_FREQ_THRESHOLD` queries from one source in `DNS_FREQ_WINDOW` |
-| `DNS_SUBDOMAIN` | Subdomain explosion | > `DNS_SUBDOMAIN_THRESHOLD` distinct subdomains in `DNS_SUBDOMAIN_WINDOW` |
+| `DNS_FREQ` | High query rate | >= `DNS_FREQ_THRESHOLD` queries from one source in `DNS_FREQ_WINDOW` (exempts verified `DNS_FREQ` allowlist domains from CISA `.gov`, CIRCL/MISP warninglists, and local exceptions via `engine/dns_allowlist.py`) |
+| `DNS_SUBDOMAIN` | Subdomain explosion | >= `DNS_SUBDOMAIN_THRESHOLD` distinct subdomains in `DNS_SUBDOMAIN_WINDOW` |
+
+**Verified `DNS_FREQ` Exception Allowlist & Anti-Evasion (`engine/dns_allowlist.py`):**
+- Syncs CISA `.gov` and CIRCL/MISP warninglist feeds every 24h (`data/dns_allowlist_cache.json`) alongside local exceptions (`data/dns_allowlist.txt`, `IDS_TRUSTED_DOMAINS`, non-IP `TRUSTED_HOSTS`).
+- Strips multi-tenant SaaS/hosting suffixes (`appspot.com`, `firebaseio.com`, `github.io`, `cloudfront.net`, etc.) and reserved test domains (`example.com`, `test`, `invalid`).
+- Exemptions apply **only** to `DNS_FREQ`; `DNS_DGA`, `DNS_TUNNEL`, `DNS_COVERT_CHANNEL`, and `DNS_EXFIL` remain active across all domains.
 
 **Limitations:** Legitimate CDN traffic (e.g. Akamai, Cloudflare) may have high-entropy labels.
 DGA detection based solely on entropy has limited discriminative power against modern DGAs.

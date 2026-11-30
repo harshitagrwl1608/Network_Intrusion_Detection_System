@@ -25,6 +25,27 @@ The table below lists every configurable parameter, its default value, the envir
 
 ---
 
+## Verified DNS Allowlist Feeds (`DNS_FREQ`)
+
+| Variable | Default | Env var | Description |
+|---|---|---|---|
+| `DNS_ALLOWLIST_PATH` | `"data/dns_allowlist.txt"` | `DNS_ALLOWLIST_PATH` | Local operator exceptions file (editable from Settings UI or CLI) |
+| `DNS_ALLOWLIST_CACHE_PATH` | `"data/dns_allowlist_cache.json"` | `DNS_ALLOWLIST_CACHE_PATH` | Cached CISA `.gov` + CIRCL/MISP warninglist feed snapshot |
+| `DNS_ALLOWLIST_MAX_AGE_HOURS` | `24` | `DNS_ALLOWLIST_MAX_AGE_HOURS` | Background auto-refresh interval for verified DNS feeds (hours) |
+| `TRUSTED_DOMAINS` | `()` | `IDS_TRUSTED_DOMAINS` | Comma-separated trusted domain suffixes for `DNS_FREQ` suppression (multi-tenant SaaS platforms are always excluded; `DNS_TUNNEL`/`DNS_EXFIL` stay active) |
+
+---
+
+## Live Capture & Parallel Performance
+
+| Variable | Default | Env var | Description |
+|---|---|---|---|
+| — | `"auto"` | `NETGUARD_LIVE_BACKEND` | Live capture backend (`"auto"` prefers Linux `AF_PACKET` hybrid ring; `"scapy"` forces `scapy.sniff()`) |
+| — | `"true"` | `NETGUARD_FAST_PARSER` | Enable fast binary PCAP extraction during replay (`"0"` / `"false"` / `"no"` forces Scapy) |
+| — | `"auto"` | `IDS_WORKERS` | Parallel profile override: `"auto"`, `"low"`, `"balanced"`, `"throughput"`, `"max"`, or explicit worker integer |
+
+---
+
 ## Blocklist
 
 | Variable | Default | Env var | Description |
@@ -179,13 +200,20 @@ The table below lists every configurable parameter, its default value, the envir
 
 ---
 
-## Dashboard
+## Dashboard & Security
 
 | Variable | Default | Env var | Description |
 |---|---|---|---|
 | `DASHBOARD_HOST` | `"127.0.0.1"` | `DASHBOARD_HOST` | Flask listen address |
 | `DASHBOARD_PORT` | `5000` | `DASHBOARD_PORT` | Flask listen port |
 | `DASHBOARD_DEBUG` | `False` | `DASHBOARD_DEBUG` | Enable Flask debug mode (`"true"` to enable — **never in production**) |
+| `DASHBOARD_AUTH_ENABLED` | `False` | `DASHBOARD_AUTH_ENABLED` | Enable dashboard login session authentication (`"true"` to enforce) |
+| `DASHBOARD_USERNAME` | `"admin"` | `DASHBOARD_USERNAME` | Dashboard login username when auth is enabled |
+| `DASHBOARD_PASSWORD` | `None` | `DASHBOARD_PASSWORD` | Dashboard login password |
+| `DASHBOARD_CSRF_ENABLED` | `True` | `DASHBOARD_CSRF_ENABLED` | Enforce CSRF protection on mutating endpoints |
+| `SECRET_KEY` | `None` | `NETGUARD_SECRET_KEY` | Flask session signing key (must be distinct from `NETGUARD_ENCRYPTION_KEY`) |
+| — | unset | `NETGUARD_ENCRYPTION_KEY` | Master key for fail-closed credential encryption (`enc:v1:` / `enc:v2:`) |
+| — | `"false"` | `NETGUARD_HTTPS` | Enable `SESSION_COOKIE_SECURE` when served over HTTPS |
 
 ---
 
