@@ -809,5 +809,119 @@ class TestDnsAndArpDetection(unittest.TestCase):
         self.assertFalse(rule._is_valid_reverse_mapping("1." * 35 + "ip6.arpa"))
 
 
+class TestVerifiedDnsAllowlistAndAntiEvasion(unittest.TestCase):
+    """Verify govt/MISP trusted DNS exceptions suppress DNS_FREQ noise while blocking evasion."""
+
+    def test_sanitize_blocks_shared_hosting_and_synthetic_domains(self):
+        from engine.dns_allowlist import sanitize_domain_candidate
+
+        for legit in ("cisa.gov", "daily-cloudcode-pa.googleapis.com", "update.microsoft.com"):
+            clean, err = sanitize_domain_candidate(legit)
+            self.assertEqual(clean, legit)
+            self.assertIsNone(err)
+
+        for blocked in (
+            "evil.appspot.com",
+            "c2.firebaseio.com",
+            "tunnel.github.io",
+            "dropper.workers.dev",
+            "bucket.s3.amazonaws.com",
+            "rate-test.example.com",
+            "*.googleapis.com",
+            "192.168.1.1",
+        ):
+            clean, err = sanitize_domain_candidate(blocked)
+            self.assertIsNone(clean, f"Expected shared/unsafe domain {blocked} to be rejected")
+            self.assertIsNotNone(err)
+
+    def test_trusted_domains_suppress_dns_freq_but_preserve_tunnel_and_exfil(self):
+        from engine.dns_allowlist import load_dns_allowlist
+
+        trusted = load_dns_allowlist(
+            custom_path="/nonexistent/dns_allowlist.txt",
+            cache_path="/nonexistent/dns_cache.json",
+            trusted_hosts={"192.168.29.1", "reliance.reliance"},
+            trusted_domains_cfg=("cisa.gov",),
+            download_if_stale=False,
+        )
+        self.assertIn("googleapis.com", trusted)
+        self.assertIn("reliance.reliance", trusted)
+        self.assertIn("cisa.gov", trusted)
+
+        rule = DnsRule(
+            entropy_threshold=3.8,
+            max_query_len=60,
+            freq_threshold=20,
+            freq_window=60,
+            subdomain_threshold=20,
+            subdomain_window=60,
+            trusted_freq_domains=trusted,
+        )
+
+        # 1. Repeated queries (25x in 60s) to Google APIs, CISA .gov, and reliance.reliance -> zero DNS_FREQ alerts
+        for host in ("daily-cloudcode-pa.googleapis.com", "www.cisa.gov", "reliance.reliance"):
+            for i in range(25):
+                res = rule.check({
+                    "type": "IP", "protocol": "UDP", "src_ip": "192.168.29.131",
+                    "dst_ip": "8.8.8.8", "src_port": 50000 + i, "dst_port": 53,
+                    "dns_id": 100 + i, "dns_qtype": 1, "dns_query": host,
+                    "timestamp": 2000.0 + i * 0.5,
+                })
+                self.assertIsNone(res, f"Verified domain {host} should not trigger DNS_FREQ")
+
+        # 2. Repeated queries (25x in 60s) to non-trusted domain MUST still fire DNS_FREQ
+        fired_freq = None
+        for i in range(25):
+            fired_freq = rule.check({
+                "type": "IP", "protocol": "UDP", "src_ip": "192.168.29.131",
+                "dst_ip": "8.8.8.8", "src_port": 51000 + i, "dst_port": 53,
+                "dns_id": 200 + i, "dns_qtype": 1, "dns_query": "c2.untrusted-example.org",
+                "timestamp": 2100.0 + i * 0.5,
+            })
+            if fired_freq:
+                break
+        self.assertIsNotNone(fired_freq)
+        self.assertEqual(fired_freq["evidence"]["sub_type"], "DNS_FREQ")
+
+        # 3. Anti-evasion: DNS_TUNNEL disguised under a .gov domain MUST still trigger
+        tunnel_alert = rule.check({
+            "type": "IP", "protocol": "UDP", "src_ip": "192.168.29.131",
+            "dst_ip": "8.8.8.8", "src_port": 52001, "dst_port": 53,
+            "dns_id": 999, "dns_qtype": 16,
+            "dns_query": ("a" * 64) + ".cisa.gov",
+            "timestamp": 2200.0,
+        })
+        self.assertIsNotNone(tunnel_alert)
+        self.assertEqual(tunnel_alert["evidence"]["sub_type"], "DNS_TUNNEL")
+
+    def test_cisa_csv_and_misp_json_feed_parsers_with_dashboard_endpoints(self):
+        import json
+        from engine.dns_allowlist import _parse_feed_payload, TRUSTED_DNS_FEEDS
+        from dashboard.app import app
+
+        gov_feed = next(f for f in TRUSTED_DNS_FEEDS if f["id"] == "cisa_dotgov")
+        fake_csv = "Domain name,Domain type\n" + "\n".join(f"agency{i}.gov,Federal" for i in range(5100))
+        parsed_gov = _parse_feed_payload(dict(gov_feed, min_entries=10), fake_csv)
+        self.assertEqual(parsed_gov["admitted_count"], 5100)
+        self.assertIn("agency0.gov", parsed_gov["domains"])
+
+        misp_feed = next(f for f in TRUSTED_DNS_FEEDS if f["id"] == "misp_google")
+        fake_json = json.dumps({
+            "version": "20261126",
+            "list": ["googleapis.com", "gstatic.com", "malicious.appspot.com", "c2.firebaseio.com"] + [f"s{i}.google.com" for i in range(505)],
+        })
+        parsed_misp = _parse_feed_payload(dict(misp_feed, min_entries=10), fake_json)
+        self.assertEqual(parsed_misp["rejected_shared_count"], 2)
+        self.assertNotIn("malicious.appspot.com", parsed_misp["domains"])
+        self.assertIn("googleapis.com", parsed_misp["domains"])
+
+        client = app.test_client()
+        r = client.get("/api/dns/allowlist")
+        self.assertEqual(r.status_code, 200)
+        data = r.get_json()
+        self.assertGreater(data["total_active_domains"], 0)
+        self.assertGreaterEqual(len(data["sources"]), 8)
+
+
 if __name__ == "__main__":
     unittest.main()

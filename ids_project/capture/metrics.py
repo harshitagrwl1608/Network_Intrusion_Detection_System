@@ -32,11 +32,9 @@ Performance Invariants:
 """
 
 import os
-import sys
 import time
 import json
 import csv
-import math
 import logging
 import threading
 from typing import Any, Callable
@@ -91,6 +89,16 @@ class PacketProcessingMetrics:
         self._peak_extraction_pps: float = 0.0
         self._peak_engine_pps: float = 0.0
 
+        # --- Adaptive Live Capture Pipeline Telemetry ---
+        self._capture_backend: str = "unknown"
+        self._adaptive_mode: str = "HYBRID_NORMAL"
+        self._fast_parsed_packets: int = 0
+        self._scapy_fallback_packets: int = 0
+        self._queue_depth: int = 0
+        self._queue_capacity: int = 0
+        self._queue_drops: int = 0
+        self._kernel_drops: int = 0
+
         # --- Synchronization & Background Reporter ---
         self._state_lock = threading.Lock()
         self._reporter_thread: threading.Thread | None = None
@@ -135,6 +143,11 @@ class PacketProcessingMetrics:
             self._peak_callback_pps = 0.0
             self._peak_extraction_pps = 0.0
             self._peak_engine_pps = 0.0
+            self._fast_parsed_packets = 0
+            self._scapy_fallback_packets = 0
+            self._queue_depth = 0
+            self._queue_drops = 0
+            self._kernel_drops = 0
             self._timeseries.clear()
             self._latest_point = {}
 
@@ -185,6 +198,37 @@ class PacketProcessingMetrics:
             self._total_processing_time += duration_s
             if duration_s > self._max_processing_time:
                 self._max_processing_time = duration_s
+
+    def set_pipeline_info(self, backend: str | None = None, queue_capacity: int | None = None):
+        """Record capture backend type and ring queue capacity."""
+        if backend is not None:
+            self._capture_backend = backend
+        if queue_capacity is not None:
+            self._queue_capacity = int(queue_capacity)
+
+    def record_parser_mode(self, mode_tag: str):
+        """Record whether extraction completed via fast binary struct path or Scapy."""
+        if mode_tag == "fast":
+            self._fast_parsed_packets += 1
+        elif mode_tag in ("scapy_fallback", "scapy"):
+            self._scapy_fallback_packets += 1
+
+    def update_pipeline_state(
+        self,
+        adaptive_mode: str | None = None,
+        queue_depth: int | None = None,
+        queue_drops: int | None = None,
+        kernel_drops: int | None = None,
+    ):
+        """Update live adaptive scheduler state and drop counters."""
+        if adaptive_mode is not None:
+            self._adaptive_mode = adaptive_mode
+        if queue_depth is not None:
+            self._queue_depth = int(queue_depth)
+        if queue_drops is not None:
+            self._queue_drops = int(queue_drops)
+        if kernel_drops is not None:
+            self._kernel_drops = int(kernel_drops)
 
     # -----------------------------------------------------------------------
     # Periodic Rollup & Timeseries Tick (Called once per second)
@@ -420,6 +464,16 @@ class PacketProcessingMetrics:
                 "submissions_equal_completed_plus_engine_exceptions": (
                     self._engine_submissions == (self._completed_checks + self._engine_exceptions)
                 ),
+            },
+            "capture_pipeline": {
+                "backend": self._capture_backend,
+                "adaptive_mode": self._adaptive_mode,
+                "fast_parsed_packets": self._fast_parsed_packets,
+                "scapy_fallback_packets": self._scapy_fallback_packets,
+                "queue_depth": self._queue_depth,
+                "queue_capacity": self._queue_capacity,
+                "queue_drops": self._queue_drops,
+                "kernel_drops": self._kernel_drops,
             },
         }
 

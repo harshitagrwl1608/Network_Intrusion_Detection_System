@@ -74,15 +74,21 @@ class OfflinePcapAnalyzer:
     Orchestrates secure background PCAP analysis jobs in full isolation.
     """
 
-    def __init__(self, main_conn=None, upload_dir: str = "storage/uploads", db=None, max_workers: int = 2,
+    def __init__(self, main_conn=None, upload_dir: str = "storage/uploads", db=None, max_workers: int | None = None,
                  blocklist: set | None = None, jobs_dir: str | None = None):
         self._main_conn = main_conn if main_conn is not None else db
         self._upload_dir = jobs_dir if jobs_dir is not None else upload_dir
         self._blocklist = blocklist
         self._active_jobs: dict[str, dict[str, Any]] = {}
         self._lock = threading.Lock()
-        self._max_workers = max_workers
-        self._executor = concurrent.futures.ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="pcap-analyzer")
+        if max_workers is None:
+            try:
+                from parallel.profile import resolve_performance_profile
+                max_workers = int(resolve_performance_profile().get("io_workers", 4))
+            except Exception:
+                max_workers = max(2, min(16, os.cpu_count() or 2))
+        self._max_workers = max(1, int(max_workers))
+        self._executor = concurrent.futures.ThreadPoolExecutor(max_workers=self._max_workers, thread_name_prefix="pcap-analyzer")
         os.makedirs(self._upload_dir, exist_ok=True)
 
     def set_connection(self, conn):

@@ -30,6 +30,7 @@ import struct
 import secrets
 import hmac
 from collections import OrderedDict
+from typing import Any
 
 # Allow imports from project root
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
@@ -422,7 +423,11 @@ def _get_geo_executor():
     global _GEO_EXECUTOR
     if _GEO_EXECUTOR is None:
         from concurrent.futures import ThreadPoolExecutor
-        _GEO_EXECUTOR = ThreadPoolExecutor(max_workers=2, thread_name_prefix="geoip-worker")
+        try:
+            io_w = int(select_performance_profile().get("io_workers", 4))
+        except Exception:
+            io_w = max(2, min(16, (os.cpu_count() or 2)))
+        _GEO_EXECUTOR = ThreadPoolExecutor(max_workers=io_w, thread_name_prefix="geoip-worker")
     return _GEO_EXECUTOR
 
 
@@ -709,7 +714,177 @@ def api_status():
         "severity_breakdown": sev_counts,
         "active_rules_count": active_rules,
         "server_time": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "server_epoch": time.time(),
         "geo_cache_size": len(_GEO_CACHE),
+    })
+
+
+@app.route("/api/overview/telemetry")
+def api_overview_telemetry():
+    """
+    Real aggregated KPIs, sparklines, timeline series, and attack-type breakdown
+    for the SOC Overview dashboard (Zero Mockups).
+    Query param: ?days=1|7|30 (default 7)
+    """
+    db = get_db()
+    try:
+        days = max(1, min(int(request.args.get("days", 7)), 90))
+    except (TypeError, ValueError):
+        days = 7
+
+    now = time.time()
+    window_sec = days * 86400
+    start_ts = now - window_sec
+    prev_start_ts = start_ts - window_sec
+
+    num_buckets = 24 if days == 1 else (14 if days <= 7 else 15)
+    bucket_sec = window_sec / num_buckets
+
+    alert_buckets = [0] * num_buckets
+    high_buckets = [0] * num_buckets
+    scan_buckets = [0] * num_buckets
+    flow_buckets = [0] * num_buckets
+    byte_buckets = [0] * num_buckets
+
+    rule_counts: dict[str, int] = {}
+    total_alerts = 0
+    high_alerts = 0
+    port_scans = 0
+    prev_alerts = 0
+    prev_high = 0
+
+    total_bytes = 0
+    total_packets = 0
+    active_flows = 0
+    prev_flows = 0
+    device_count = 0
+
+    ph = "%s" if _is_postgres() else "?"
+    from storage.db import _sqlite_lock
+    with _sqlite_lock:
+        cur = db.cursor()
+        # 1. Alerts in current + previous window
+        cur.execute(
+            f"SELECT timestamp, rule_name, severity FROM alerts WHERE timestamp >= {ph}",
+            (prev_start_ts,),
+        )
+        for row in cur.fetchall():
+            ts = float(row[0] or 0)
+            rule = row[1] or "UNKNOWN"
+            sev = (row[2] or "medium").lower()
+            is_high = sev in ("high", "critical")
+            if ts >= start_ts:
+                total_alerts += 1
+                if is_high:
+                    high_alerts += 1
+                if "SCAN" in rule.upper():
+                    port_scans += 1
+                rule_counts[rule] = rule_counts.get(rule, 0) + 1
+                b_idx = min(num_buckets - 1, max(0, int((ts - start_ts) / bucket_sec)))
+                alert_buckets[b_idx] += 1
+                if is_high:
+                    high_buckets[b_idx] += 1
+                if "SCAN" in rule.upper():
+                    scan_buckets[b_idx] += 1
+            else:
+                prev_alerts += 1
+                if is_high:
+                    prev_high += 1
+
+        # 2. Flows + bytes in current + previous window
+        try:
+            cur.execute(
+                f"SELECT last_seen, packet_count, byte_count FROM network_flows WHERE last_seen >= {ph}",
+                (prev_start_ts,),
+            )
+            for row in cur.fetchall():
+                ts = float(row[0] or 0)
+                pkts = int(row[1] or 0)
+                b_cnt = int(row[2] or 0)
+                if ts >= start_ts:
+                    active_flows += 1
+                    total_packets += pkts
+                    total_bytes += b_cnt
+                    b_idx = min(num_buckets - 1, max(0, int((ts - start_ts) / bucket_sec)))
+                    flow_buckets[b_idx] += pkts or 1
+                    byte_buckets[b_idx] += b_cnt
+                else:
+                    prev_flows += 1
+        except Exception:
+            pass
+
+        # 3. Seen devices
+        try:
+            cur.execute("SELECT COUNT(*) FROM seen_devices")
+            device_count = int(cur.fetchone()[0] or 0)
+        except Exception:
+            device_count = 0
+        cur.close()
+
+    def _pct_delta(curr: int, prev: int) -> float | None:
+        if prev <= 0:
+            return None
+        return round(((curr - prev) / prev) * 100.0, 1)
+
+    # Timeline labels
+    fmt = "%H:%M" if days == 1 else "%b %d"
+    labels = [
+        time.strftime(fmt, time.localtime(start_ts + (i + 0.5) * bucket_sec))
+        for i in range(num_buckets)
+    ]
+
+    # Top attack types for donut chart
+    sorted_rules = sorted(rule_counts.items(), key=lambda x: x[1], reverse=True)
+    top_types = []
+    other_cnt = 0
+    for idx, (rname, cnt) in enumerate(sorted_rules):
+        if idx < 5:
+            top_types.append({
+                "rule_name": rname,
+                "label": rname.replace("_", " ").title(),
+                "count": cnt,
+                "pct": round((cnt / total_alerts) * 100.0, 1) if total_alerts else 0.0,
+            })
+        else:
+            other_cnt += cnt
+    if other_cnt > 0:
+        top_types.append({
+            "rule_name": "OTHERS",
+            "label": "Others",
+            "count": other_cnt,
+            "pct": round((other_cnt / total_alerts) * 100.0, 1) if total_alerts else 0.0,
+        })
+
+    suspicious_buckets = [max(0, a - h) for a, h in zip(alert_buckets, high_buckets)]
+
+    return jsonify({
+        "days": days,
+        "total_alerts": total_alerts,
+        "high_alerts": high_alerts,
+        "port_scan_count": port_scans,
+        "total_bytes": total_bytes,
+        "total_packets": total_packets,
+        "active_flows": active_flows,
+        "device_count": device_count,
+        "deltas": {
+            "alerts_pct": _pct_delta(total_alerts, prev_alerts),
+            "high_pct": _pct_delta(high_alerts, prev_high),
+            "flows_pct": _pct_delta(active_flows, prev_flows),
+        },
+        "sparklines": {
+            "alerts": alert_buckets,
+            "high": high_buckets,
+            "bytes": byte_buckets,
+            "flows": flow_buckets,
+            "scans": scan_buckets,
+        },
+        "traffic_timeline": {
+            "labels": labels,
+            "packets": flow_buckets,
+            "suspicious": suspicious_buckets,
+            "malicious": high_buckets,
+        },
+        "top_attack_types": top_types,
     })
 
 
@@ -742,7 +917,7 @@ def api_auth_rotate_password():
     new_password = data.get("new_password", "").strip()
     if not new_password or len(new_password) < 8:
         return jsonify({"error": "Password must be at least 8 characters long"}), 400
-    setattr(config, "DASHBOARD_PASSWORD", new_password)
+    config.DASHBOARD_PASSWORD = new_password
     from storage.forensics_db import save_system_setting
     save_system_setting(get_db(), "dashboard_password_updated", time.time())
     return jsonify({"status": "ok", "message": "Password rotated successfully"})
@@ -768,14 +943,23 @@ def api_alerts():
 
 @app.route("/api/alerts/history")
 def api_alerts_history():
-    """Historical alerts for the last N days (up to ALERT_RETENTION_DAYS).
-    Query param: ?days=N  (default HISTORY_DAYS from config, max ALERT_RETENTION_DAYS)
+    """Historical alerts for the last N days (or 'all' stored alerts up to limit).
+    Query param: ?days=N|all  (default HISTORY_DAYS from config, max ALERT_RETENTION_DAYS)
     """
     db = get_db()
-    max_days = max(config.ALERT_RETENTION_DAYS, 1)
-    default_days = getattr(config, "HISTORY_DAYS", 7)
-    days = max(1, min(int(request.args.get("days", default_days)), max_days))
-    alerts = read_alerts_range(db, days=days, limit=5000)
+    raw_days = str(request.args.get("days", "")).strip().lower()
+    if raw_days in ("all", "0"):
+        days = 36500
+        alerts = read_alerts_range(db, days=days, limit=5000)
+    else:
+        max_days = max(config.ALERT_RETENTION_DAYS, 1)
+        default_days = getattr(config, "HISTORY_DAYS", 7)
+        try:
+            parsed = int(raw_days) if raw_days else default_days
+        except ValueError:
+            parsed = default_days
+        days = max(1, min(parsed, max_days))
+        alerts = read_alerts_range(db, days=days, limit=5000)
     alerts = _enrich_alerts_with_geo(alerts)
     for a in alerts:
         ts = a.get("timestamp", 0)
@@ -784,7 +968,7 @@ def api_alerts_history():
         a["datetime_str"] = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(ts))
         a["flag"] = _country_flag(a.get("country_code", ""))
     return jsonify({
-        "days": days,
+        "days": "all" if raw_days in ("all", "0") else days,
         "total": len(alerts),
         "alerts": alerts,
     })
@@ -1438,281 +1622,386 @@ def api_reverse_dns():
 @app.route("/api/hunting/search")
 def api_hunting_search():
     """
-    Hypothesis-driven threat hunting across flows, packet events, anomalies, and alerts.
+    Hypothesis-driven threat hunting across alerts, flows, packet events, and anomalies.
+    Relates alert_id, flow_id, evidence JSON, L7 metadata, and endpoints consistently.
     """
     db = get_db()
     t_start = time.time()
     search_type = request.args.get("type", "preset").lower()
-    preset = request.args.get("preset", "").lower()
+    preset = (request.args.get("preset") or "").strip().lower()
     query = (request.args.get("q") or request.args.get("query") or "").strip()
-    hours = float(request.args.get("hours", 24))
-    limit = max(1, min(int(request.args.get("limit", 50)), 200))
-    since = time.time() - (hours * 3600)
+    if search_type == "preset" and not preset and query:
+        preset = query.lower()
+    try:
+        hours = float(request.args.get("hours", 24))
+    except (TypeError, ValueError):
+        hours = 24.0
+    limit = max(1, min(int(request.args.get("limit", 100)), 300))
+    since = 0.0 if hours <= 0 else (time.time() - (hours * 3600))
 
     results = []
     from storage.db import _sqlite_lock
+
+    # Early return for empty non-preset/non-anomaly queries
+    if search_type not in ("preset", "anomaly") and not query:
+        return jsonify({
+            "type": search_type,
+            "preset": preset,
+            "total": 0,
+            "duration_ms": 0.0,
+            "sources_summary": {"alerts": 0, "flows": 0, "packets": 0, "anomalies": 0, "unique_sources": 0},
+            "results": [],
+        })
+
+    def _alert_select(where_sql: str, q_params: tuple | list):
+        db_exec(
+            cur,
+            f"""
+            SELECT id as alert_id, flow_id, timestamp, rule_name, severity, confidence,
+                   src_ip, dst_ip, src_port, dst_port, protocol, detail, evidence_json,
+                   'Existing IDS alert' as classification, 'alerts' as source_table
+            FROM alerts
+            WHERE {where_sql} AND timestamp >= ?
+            ORDER BY timestamp DESC LIMIT ?
+            """,
+            list(q_params) + [since, limit],
+        )
+        return [dict(r) for r in cur.fetchall()]
 
     with _sqlite_lock:
         cur = db.cursor()
 
         if search_type == "preset":
-            if preset == "high_entropy_dns":
-                db_exec(cur, 
+            if preset == "all_alerted_flows":
+                results.extend(_alert_select("1=1", ()))
+                db_exec(
+                    cur,
                     """
-                    SELECT id, timestamp, rule_name, src_ip, dst_ip, src_port, dst_port, protocol, detail, 'Existing IDS alert' as classification
-                    FROM alerts
-                    WHERE rule_name = 'DNS_ANOMALY' AND timestamp >= ? AND (detail LIKE '%entropy%' OR evidence_json LIKE '%entropy%')
-                    ORDER BY timestamp DESC LIMIT ?
+                    SELECT flow_id, last_alert_id as alert_id, last_seen as timestamp,
+                           'ALERTED_SESSION' as rule_name, 'high' as severity,
+                           src_ip, dst_ip, src_port, dst_port, protocol,
+                           ('Flow with ' || alert_count || ' alert(s) · ' || packet_count || ' pkts / ' || byte_count || ' B' ||
+                            CASE WHEN dns_query IS NOT NULL THEN ' · DNS:' || dns_query ELSE '' END ||
+                            CASE WHEN http_host IS NOT NULL THEN ' · HTTP:' || http_host ELSE '' END ||
+                            CASE WHEN tls_sni IS NOT NULL THEN ' · SNI:' || tls_sni ELSE '' END) as detail,
+                           'Existing IDS alert' as classification, 'flows' as source_table
+                    FROM network_flows
+                    WHERE alert_count > 0 AND last_seen >= ?
+                    ORDER BY last_seen DESC LIMIT ?
                     """,
-                    (since, limit)
+                    (since, limit),
                 )
                 results.extend([dict(r) for r in cur.fetchall()])
-                db_exec(cur, 
+
+            elif preset in ("high_entropy_dns", "dns_anomalies"):
+                cond = "rule_name = 'DNS_ANOMALY'" if preset == "dns_anomalies" else "rule_name = 'DNS_ANOMALY' AND (detail LIKE '%entropy%' OR evidence_json LIKE '%entropy%')"
+                results.extend(_alert_select(cond, ()))
+                db_exec(
+                    cur,
                     """
-                    SELECT flow_id as id, timestamp, 'SUSPICIOUS_DNS_QUERY' as rule_name, src_ip, dst_ip, src_port, dst_port, protocol, payload_preview as detail, 'Suspicious traffic indicator' as classification
+                    SELECT flow_id, last_alert_id as alert_id, last_seen as timestamp,
+                           'DNS_FLOW_SESSION' as rule_name, 'medium' as severity,
+                           src_ip, dst_ip, src_port, dst_port, protocol,
+                           ('DNS Query: ' || COALESCE(dns_query, 'port 53') || ' · ' || packet_count || ' pkts / ' || byte_count || ' B') as detail,
+                           'Suspicious traffic indicator' as classification, 'flows' as source_table
+                    FROM network_flows
+                    WHERE (dns_query IS NOT NULL OR dst_port = 53) AND last_seen >= ?
+                    ORDER BY alert_count DESC, last_seen DESC LIMIT ?
+                    """,
+                    (since, limit),
+                )
+                results.extend([dict(r) for r in cur.fetchall()])
+                db_exec(
+                    cur,
+                    """
+                    SELECT flow_id, alert_id, timestamp, 'DNS_PACKET_EVIDENCE' as rule_name, 'medium' as severity,
+                           src_ip, dst_ip, src_port, dst_port, protocol, payload_preview as detail,
+                           'Suspicious traffic indicator' as classification, 'packet_events' as source_table
                     FROM packet_events
-                    WHERE payload_preview LIKE '%DNS%' AND timestamp >= ?
+                    WHERE (payload_preview LIKE '%DNS%' OR dst_port = 53) AND timestamp >= ?
                     ORDER BY timestamp DESC LIMIT ?
                     """,
-                    (since, limit)
+                    (since, limit),
                 )
                 results.extend([dict(r) for r in cur.fetchall()])
 
             elif preset == "stealth_scan":
-                db_exec(cur, 
+                results.extend(_alert_select("rule_name IN ('TCP_STEALTH_SCAN', 'PORT_SCAN', 'SLOW_PORT_SCAN')", ()))
+                db_exec(
+                    cur,
                     """
-                    SELECT id, timestamp, rule_name, src_ip, dst_ip, src_port, dst_port, protocol, detail, 'Existing IDS alert' as classification
-                    FROM alerts
-                    WHERE rule_name = 'TCP_STEALTH_SCAN' AND timestamp >= ?
-                    ORDER BY timestamp DESC LIMIT ?
-                    """,
-                    (since, limit)
-                )
-                results.extend([dict(r) for r in cur.fetchall()])
-                db_exec(cur, 
-                    """
-                    SELECT flow_id as id, last_seen as timestamp, 'STEALTH_PROBE_FLOW' as rule_name, src_ip, dst_ip, src_port, dst_port, protocol,
-                           'TCP connection with stealth flags' as detail, 'Suspicious traffic indicator' as classification
+                    SELECT flow_id, last_alert_id as alert_id, last_seen as timestamp, 'STEALTH_PROBE_FLOW' as rule_name,
+                           'medium' as severity, src_ip, dst_ip, src_port, dst_port, protocol,
+                           ('TCP flags=' || COALESCE(tcp_flags, '?') || ' · ' || packet_count || ' pkts') as detail,
+                           'Suspicious traffic indicator' as classification, 'flows' as source_table
                     FROM network_flows
                     WHERE protocol = 'TCP' AND tcp_flags in ('FIN', 'NULL', 'XMAS', '0x01', '0x00', '0x29') AND last_seen >= ?
                     ORDER BY last_seen DESC LIMIT ?
                     """,
-                    (since, limit)
+                    (since, limit),
                 )
                 results.extend([dict(r) for r in cur.fetchall()])
 
             elif preset == "icmp_tunnel":
-                db_exec(cur, 
+                results.extend(_alert_select("rule_name IN ('ICMP_TUNNEL', 'ICMP_SWEEP', 'ICMP_FLOOD')", ()))
+                db_exec(
+                    cur,
                     """
-                    SELECT id, timestamp, rule_name, src_ip, dst_ip, src_port, dst_port, protocol, detail, 'Existing IDS alert' as classification
-                    FROM alerts
-                    WHERE rule_name = 'ICMP_TUNNEL' AND timestamp >= ?
-                    ORDER BY timestamp DESC LIMIT ?
-                    """,
-                    (since, limit)
-                )
-                results.extend([dict(r) for r in cur.fetchall()])
-                db_exec(cur, 
-                    """
-                    SELECT flow_id as id, last_seen as timestamp, 'LARGE_ICMP_PAYLOAD' as rule_name, src_ip, dst_ip, src_port, dst_port, protocol,
-                           'High byte volume ICMP flow (>500 bytes)' as detail, 'Suspicious traffic indicator' as classification
+                    SELECT flow_id, last_alert_id as alert_id, last_seen as timestamp, 'LARGE_ICMP_PAYLOAD' as rule_name,
+                           'medium' as severity, src_ip, dst_ip, src_port, dst_port, protocol,
+                           ('ICMP flow: ' || packet_count || ' pkts / ' || byte_count || ' B') as detail,
+                           'Suspicious traffic indicator' as classification, 'flows' as source_table
                     FROM network_flows
                     WHERE protocol = 'ICMP' AND byte_count > 500 AND last_seen >= ?
                     ORDER BY last_seen DESC LIMIT ?
                     """,
-                    (since, limit)
+                    (since, limit),
                 )
                 results.extend([dict(r) for r in cur.fetchall()])
 
             elif preset == "fragment_anomaly":
-                db_exec(cur, 
-                    """
-                    SELECT id, timestamp, rule_name, src_ip, dst_ip, src_port, dst_port, protocol, detail, 'Existing IDS alert' as classification
-                    FROM alerts
-                    WHERE rule_name = 'IP_FRAGMENT_ANOMALY' AND timestamp >= ?
-                    ORDER BY timestamp DESC LIMIT ?
-                    """,
-                    (since, limit)
-                )
-                results.extend([dict(r) for r in cur.fetchall()])
+                results.extend(_alert_select("rule_name = 'IP_FRAGMENT_ANOMALY'", ()))
 
             elif preset == "cleartext_on_443":
-                db_exec(cur, 
+                results.extend(_alert_select("rule_name = 'CLEAR_HTTP_ON_TLS_PORT'", ()))
+                db_exec(
+                    cur,
                     """
-                    SELECT id, timestamp, rule_name, src_ip, dst_ip, src_port, dst_port, protocol, detail, 'Existing IDS alert' as classification
-                    FROM alerts
-                    WHERE rule_name = 'CLEAR_HTTP_ON_TLS_PORT' AND timestamp >= ?
-                    ORDER BY timestamp DESC LIMIT ?
-                    """,
-                    (since, limit)
-                )
-                results.extend([dict(r) for r in cur.fetchall()])
-                db_exec(cur, 
-                    """
-                    SELECT flow_id as id, last_seen as timestamp, 'CLEARTEXT_PORT_443' as rule_name, src_ip, dst_ip, src_port, dst_port, protocol,
-                           'TCP traffic to port 443' as detail, 'Suspicious traffic indicator' as classification
+                    SELECT flow_id, last_alert_id as alert_id, last_seen as timestamp, 'TLS_PORT_443_FLOW' as rule_name,
+                           'low' as severity, src_ip, dst_ip, src_port, dst_port, protocol,
+                           ('TCP/443 session · ' || packet_count || ' pkts / ' || byte_count || ' B' ||
+                            CASE WHEN tls_sni IS NOT NULL THEN ' · SNI:' || tls_sni ELSE '' END) as detail,
+                           'Suspicious traffic indicator' as classification, 'flows' as source_table
                     FROM network_flows
                     WHERE dst_port = 443 AND protocol = 'TCP' AND last_seen >= ?
-                    ORDER BY last_seen DESC LIMIT ?
+                    ORDER BY alert_count DESC, last_seen DESC LIMIT ?
                     """,
-                    (since, limit)
+                    (since, limit),
                 )
                 results.extend([dict(r) for r in cur.fetchall()])
 
             elif preset == "irc_beaconing":
-                db_exec(cur, 
+                results.extend(_alert_select("rule_name = 'IRC_C2_BEACONING'", ()))
+                db_exec(
+                    cur,
                     """
-                    SELECT id, timestamp, rule_name, src_ip, dst_ip, src_port, dst_port, protocol, detail, 'Existing IDS alert' as classification
-                    FROM alerts
-                    WHERE rule_name = 'IRC_C2_BEACONING' AND timestamp >= ?
-                    ORDER BY timestamp DESC LIMIT ?
-                    """,
-                    (since, limit)
-                )
-                results.extend([dict(r) for r in cur.fetchall()])
-                db_exec(cur, 
-                    """
-                    SELECT flow_id as id, last_seen as timestamp, 'IRC_PORT_FLOW' as rule_name, src_ip, dst_ip, src_port, dst_port, protocol,
-                           'Traffic to standard IRC port (6667)' as detail, 'Suspicious traffic indicator' as classification
+                    SELECT flow_id, last_alert_id as alert_id, last_seen as timestamp, 'IRC_PORT_FLOW' as rule_name,
+                           'medium' as severity, src_ip, dst_ip, src_port, dst_port, protocol,
+                           'Traffic to IRC port (6667/6697)' as detail,
+                           'Suspicious traffic indicator' as classification, 'flows' as source_table
                     FROM network_flows
                     WHERE dst_port in (6667, 6697) AND last_seen >= ?
                     ORDER BY last_seen DESC LIMIT ?
                     """,
-                    (since, limit)
+                    (since, limit),
+                )
+                results.extend([dict(r) for r in cur.fetchall()])
+
+            elif preset == "high_volume_flows":
+                results.extend(_alert_select("rule_name IN ('DATA_EXFIL', 'UDP_FLOOD', 'SYN_FLOOD', 'DISTRIBUTED_SYN_FLOOD')", ()))
+                db_exec(
+                    cur,
+                    """
+                    SELECT flow_id, last_alert_id as alert_id, last_seen as timestamp, 'HIGH_VOLUME_FLOW' as rule_name,
+                           CASE WHEN alert_count > 0 THEN 'high' ELSE 'medium' END as severity,
+                           src_ip, dst_ip, src_port, dst_port, protocol,
+                           ('High volume: ' || byte_count || ' B across ' || packet_count || ' pkts (' || COALESCE(direction, 'unknown') || ')') as detail,
+                           'Suspicious traffic indicator' as classification, 'flows' as source_table
+                    FROM network_flows
+                    WHERE byte_count >= 100000 AND last_seen >= ?
+                    ORDER BY byte_count DESC LIMIT ?
+                    """,
+                    (since, limit),
+                )
+                results.extend([dict(r) for r in cur.fetchall()])
+
+            elif preset == "unusual_ports":
+                results.extend(_alert_select("(dst_port IS NOT NULL AND dst_port NOT IN (80, 443, 53, 22, 123, 5353))", ()))
+                db_exec(
+                    cur,
+                    """
+                    SELECT flow_id, last_alert_id as alert_id, last_seen as timestamp, 'UNUSUAL_PORT_FLOW' as rule_name,
+                           CASE WHEN alert_count > 0 THEN 'high' ELSE 'low' END as severity,
+                           src_ip, dst_ip, src_port, dst_port, protocol,
+                           ('Non-standard port ' || dst_port || ' · ' || packet_count || ' pkts / ' || byte_count || ' B') as detail,
+                           'Suspicious traffic indicator' as classification, 'flows' as source_table
+                    FROM network_flows
+                    WHERE dst_port IS NOT NULL AND dst_port NOT IN (80, 443, 53, 22, 123, 5353)
+                          AND (alert_count > 0 OR packet_count >= 25) AND last_seen >= ?
+                    ORDER BY alert_count DESC, packet_count DESC LIMIT ?
+                    """,
+                    (since, limit),
                 )
                 results.extend([dict(r) for r in cur.fetchall()])
 
         elif search_type == "rule":
-            db_exec(cur, 
+            p_rule = f"%{query}%"
+            results.extend(_alert_select("(UPPER(rule_name) = UPPER(?) OR rule_name LIKE ?)", (query, p_rule)))
+            db_exec(
+                cur,
                 """
-                SELECT id, timestamp, rule_name, src_ip, dst_ip, src_port, dst_port, protocol, detail, 'Existing IDS alert' as classification
-                FROM alerts
-                WHERE rule_name = ? AND timestamp >= ?
-                ORDER BY timestamp DESC LIMIT ?
+                SELECT flow_id, last_alert_id as alert_id, last_seen as timestamp, 'CORRELATED_FLOW' as rule_name,
+                       'medium' as severity, src_ip, dst_ip, src_port, dst_port, protocol,
+                       ('Flow linked to ' || alert_count || ' alert(s) · ' || packet_count || ' pkts') as detail,
+                       'Suspicious traffic indicator' as classification, 'flows' as source_table
+                FROM network_flows
+                WHERE flow_id IN (SELECT DISTINCT flow_id FROM alerts WHERE (UPPER(rule_name) = UPPER(?) OR rule_name LIKE ?) AND flow_id IS NOT NULL)
+                      AND last_seen >= ?
+                ORDER BY last_seen DESC LIMIT ?
                 """,
-                (query, since, limit)
+                (query, p_rule, since, limit),
             )
             results.extend([dict(r) for r in cur.fetchall()])
 
         elif search_type == "ip":
-            db_exec(cur, 
+            results.extend(_alert_select("(src_ip = ? OR dst_ip = ?)", (query, query)))
+            db_exec(
+                cur,
                 """
-                SELECT id, timestamp, rule_name, src_ip, dst_ip, src_port, dst_port, protocol, detail, 'Existing IDS alert' as classification
-                FROM alerts
+                SELECT flow_id, last_alert_id as alert_id, last_seen as timestamp,
+                       CASE WHEN alert_count > 0 THEN 'ALERTED_HOST_SESSION' ELSE 'HOST_SESSION' END as rule_name,
+                       CASE WHEN alert_count > 0 THEN 'high' ELSE 'low' END as severity,
+                       src_ip, dst_ip, src_port, dst_port, protocol,
+                       ('Session: ' || packet_count || ' pkts / ' || byte_count || ' B' ||
+                        CASE WHEN dns_query IS NOT NULL THEN ' · DNS:' || dns_query ELSE '' END ||
+                        CASE WHEN tls_sni IS NOT NULL THEN ' · SNI:' || tls_sni ELSE '' END) as detail,
+                       CASE WHEN alert_count > 0 THEN 'Existing IDS alert' ELSE 'Suspicious traffic indicator' END as classification,
+                       'flows' as source_table
+                FROM network_flows
+                WHERE (src_ip = ? OR dst_ip = ?) AND last_seen >= ?
+                ORDER BY alert_count DESC, last_seen DESC LIMIT ?
+                """,
+                (query, query, since, limit),
+            )
+            results.extend([dict(r) for r in cur.fetchall()])
+            db_exec(
+                cur,
+                """
+                SELECT flow_id, alert_id, timestamp, 'PACKET_SNAPSHOT' as rule_name, 'low' as severity,
+                       src_ip, dst_ip, src_port, dst_port, protocol,
+                       COALESCE(payload_preview, 'Packet len=' || packet_len || 'B') as detail,
+                       'Suspicious traffic indicator' as classification, 'packet_events' as source_table
+                FROM packet_events
                 WHERE (src_ip = ? OR dst_ip = ?) AND timestamp >= ?
                 ORDER BY timestamp DESC LIMIT ?
                 """,
-                (query, query, since, limit)
-            )
-            results.extend([dict(r) for r in cur.fetchall()])
-            db_exec(cur, 
-                """
-                SELECT flow_id as id, last_seen as timestamp, 'HOST_SESSION' as rule_name, src_ip, dst_ip, src_port, dst_port, protocol,
-                       'Historical network session' as detail, 'Unclassified observation' as classification
-                FROM network_flows
-                WHERE (src_ip = ? OR dst_ip = ?) AND last_seen >= ?
-                ORDER BY last_seen DESC LIMIT ?
-                """,
-                (query, query, since, limit)
+                (query, query, since, limit),
             )
             results.extend([dict(r) for r in cur.fetchall()])
 
         elif search_type == "port":
             port_num = int(query) if query.isdigit() else 80
-            db_exec(cur, 
+            results.extend(_alert_select("(src_port = ? OR dst_port = ?)", (port_num, port_num)))
+            db_exec(
+                cur,
                 """
-                SELECT id, timestamp, rule_name, src_ip, dst_ip, src_port, dst_port, protocol, detail, 'Existing IDS alert' as classification
-                FROM alerts
-                WHERE (src_port = ? OR dst_port = ?) AND timestamp >= ?
-                ORDER BY timestamp DESC LIMIT ?
-                """,
-                (port_num, port_num, since, limit)
-            )
-            results.extend([dict(r) for r in cur.fetchall()])
-            db_exec(cur, 
-                """
-                SELECT flow_id as id, last_seen as timestamp, 'PORT_SESSION' as rule_name, src_ip, dst_ip, src_port, dst_port, protocol,
-                       'Historical port session' as detail, 'Unclassified observation' as classification
+                SELECT flow_id, last_alert_id as alert_id, last_seen as timestamp, 'PORT_SESSION' as rule_name,
+                       CASE WHEN alert_count > 0 THEN 'medium' ELSE 'low' END as severity,
+                       src_ip, dst_ip, src_port, dst_port, protocol,
+                       ('Port session: ' || packet_count || ' pkts / ' || byte_count || ' B') as detail,
+                       'Suspicious traffic indicator' as classification, 'flows' as source_table
                 FROM network_flows
                 WHERE (src_port = ? OR dst_port = ?) AND last_seen >= ?
-                ORDER BY last_seen DESC LIMIT ?
+                ORDER BY alert_count DESC, last_seen DESC LIMIT ?
                 """,
-                (port_num, port_num, since, limit)
+                (port_num, port_num, since, limit),
             )
             results.extend([dict(r) for r in cur.fetchall()])
 
         elif search_type == "domain":
             p = f"%{query}%"
-            db_exec(cur, 
+            results.extend(_alert_select("(detail LIKE ? OR evidence_json LIKE ?)", (p, p)))
+            db_exec(
+                cur,
                 """
-                SELECT event_id as id, timestamp, 'SUSPICIOUS_DOMAIN_EVENT' as rule_name, src_ip, dst_ip, src_port, dst_port, protocol,
-                       payload_preview as detail, 'Suspicious traffic indicator' as classification
+                SELECT flow_id, last_alert_id as alert_id, last_seen as timestamp, 'DOMAIN_FLOW' as rule_name,
+                       'medium' as severity, src_ip, dst_ip, src_port, dst_port, protocol,
+                       COALESCE(dns_query, http_host, tls_sni, '') as detail,
+                       'Suspicious traffic indicator' as classification, 'flows' as source_table
+                FROM network_flows
+                WHERE (dns_query LIKE ? OR http_host LIKE ? OR tls_sni LIKE ?) AND last_seen >= ?
+                ORDER BY last_seen DESC LIMIT ?
+                """,
+                (p, p, p, since, limit),
+            )
+            results.extend([dict(r) for r in cur.fetchall()])
+            db_exec(
+                cur,
+                """
+                SELECT flow_id, alert_id, timestamp, 'SUSPICIOUS_DOMAIN_EVENT' as rule_name, 'medium' as severity,
+                       src_ip, dst_ip, src_port, dst_port, protocol, payload_preview as detail,
+                       'Suspicious traffic indicator' as classification, 'packet_events' as source_table
                 FROM packet_events
                 WHERE payload_preview LIKE ? AND timestamp >= ?
                 ORDER BY timestamp DESC LIMIT ?
                 """,
-                (p, since, limit)
-            )
-            results.extend([dict(r) for r in cur.fetchall()])
-            db_exec(cur, 
-                """
-                SELECT id, timestamp, rule_name, src_ip, dst_ip, src_port, dst_port, protocol, detail, 'Existing IDS alert' as classification
-                FROM alerts
-                WHERE (detail LIKE ? OR evidence_json LIKE ?) AND timestamp >= ?
-                ORDER BY timestamp DESC LIMIT ?
-                """,
-                (p, p, since, limit)
+                (p, since, limit),
             )
             results.extend([dict(r) for r in cur.fetchall()])
 
         elif search_type == "cidr":
             clean_cidr = query.split("/")[0].rsplit(".", 1)[0] + ".%" if "/" in query else f"{query}%"
-            db_exec(cur, 
+            results.extend(_alert_select("(src_ip LIKE ? OR dst_ip LIKE ?)", (clean_cidr, clean_cidr)))
+            db_exec(
+                cur,
                 """
-                SELECT id, timestamp, rule_name, src_ip, dst_ip, src_port, dst_port, protocol, detail, 'Existing IDS alert' as classification
-                FROM alerts
-                WHERE (src_ip LIKE ? OR dst_ip LIKE ?) AND timestamp >= ?
-                ORDER BY timestamp DESC LIMIT ?
-                """,
-                (clean_cidr, clean_cidr, since, limit)
-            )
-            results.extend([dict(r) for r in cur.fetchall()])
-            db_exec(cur, 
-                """
-                SELECT flow_id as id, last_seen as timestamp, 'SUBNET_FLOW' as rule_name, src_ip, dst_ip, src_port, dst_port, protocol,
-                       'Subnet traffic session' as detail, 'Unclassified observation' as classification
+                SELECT flow_id, last_alert_id as alert_id, last_seen as timestamp, 'SUBNET_FLOW' as rule_name,
+                       CASE WHEN alert_count > 0 THEN 'medium' ELSE 'low' END as severity,
+                       src_ip, dst_ip, src_port, dst_port, protocol,
+                       ('Subnet traffic · ' || packet_count || ' pkts / ' || byte_count || ' B') as detail,
+                       'Suspicious traffic indicator' as classification, 'flows' as source_table
                 FROM network_flows
                 WHERE (src_ip LIKE ? OR dst_ip LIKE ?) AND last_seen >= ?
-                ORDER BY last_seen DESC LIMIT ?
+                ORDER BY alert_count DESC, last_seen DESC LIMIT ?
                 """,
-                (clean_cidr, clean_cidr, since, limit)
+                (clean_cidr, clean_cidr, since, limit),
             )
             results.extend([dict(r) for r in cur.fetchall()])
 
         elif search_type == "string":
             p = f"%{query}%"
-            db_exec(cur, 
+            results.extend(_alert_select("(detail LIKE ? OR evidence_json LIKE ? OR rule_name LIKE ? OR src_ip LIKE ? OR dst_ip LIKE ?)", (p, p, p, p, p)))
+            db_exec(
+                cur,
                 """
-                SELECT id, timestamp, rule_name, src_ip, dst_ip, src_port, dst_port, protocol, detail, 'Existing IDS alert' as classification
-                FROM alerts
-                WHERE (detail LIKE ? OR evidence_json LIKE ?) AND timestamp >= ?
+                SELECT flow_id, alert_id, timestamp, 'PAYLOAD_LOG_MATCH' as rule_name, 'medium' as severity,
+                       src_ip, dst_ip, src_port, dst_port, protocol, payload_preview as detail,
+                       'Suspicious traffic indicator' as classification, 'packet_events' as source_table
+                FROM packet_events
+                WHERE payload_preview LIKE ? AND timestamp >= ?
                 ORDER BY timestamp DESC LIMIT ?
                 """,
-                (p, p, since, limit)
+                (p, since, limit),
+            )
+            results.extend([dict(r) for r in cur.fetchall()])
+            db_exec(
+                cur,
+                """
+                SELECT flow_id, last_alert_id as alert_id, last_seen as timestamp, 'FLOW_METADATA_MATCH' as rule_name, 'low' as severity,
+                       src_ip, dst_ip, src_port, dst_port, protocol,
+                       ('Matched flow metadata · ' || COALESCE(dns_query, http_host, http_uri, tls_sni, hostname, '')) as detail,
+                       'Suspicious traffic indicator' as classification, 'flows' as source_table
+                FROM network_flows
+                WHERE (dns_query LIKE ? OR http_host LIKE ? OR http_uri LIKE ? OR tls_sni LIKE ? OR hostname LIKE ?) AND last_seen >= ?
+                ORDER BY last_seen DESC LIMIT ?
+                """,
+                (p, p, p, p, p, since, limit),
             )
             results.extend([dict(r) for r in cur.fetchall()])
 
         elif search_type == "anomaly":
             p = f"%{query}%" if query else "%"
-            db_exec(cur, 
+            db_exec(
+                cur,
                 """
-                SELECT id, timestamp, metric_name as rule_name, '127.0.0.1' as src_ip, '127.0.0.1' as dst_ip, NULL as src_port, NULL as dst_port, 'IP' as protocol,
-                       explanation as detail, 'Statistical anomaly' as classification
+                SELECT id, related_flow_id as flow_id, timestamp, metric_name as rule_name, 'medium' as severity,
+                       '127.0.0.1' as src_ip, '127.0.0.1' as dst_ip, NULL as src_port, NULL as dst_port, 'IP' as protocol,
+                       explanation as detail, 'Statistical anomaly' as classification, 'anomalies' as source_table
                 FROM traffic_anomalies
                 WHERE (metric_name LIKE ? OR explanation LIKE ?) AND timestamp >= ?
                 ORDER BY timestamp DESC LIMIT ?
                 """,
-                (p, p, since, limit)
+                (p, p, since, limit),
             )
             results.extend([dict(r) for r in cur.fetchall()])
 
@@ -1721,11 +2010,13 @@ def api_hunting_search():
             try:
                 sql_where, kql_params = parse_kql_to_sql(query, backend="postgres" if _is_postgres() else "sqlite")
                 sql = f"""
-                    SELECT flow_id as id, last_seen as timestamp,
+                    SELECT flow_id, last_alert_id as alert_id, last_seen as timestamp,
                            CASE WHEN alert_count > 0 THEN 'ALERTED_FLOW' ELSE 'TELEMETRY_FLOW' END as rule_name,
+                           CASE WHEN alert_count > 0 THEN 'high' ELSE 'low' END as severity,
                            src_ip, dst_ip, src_port, dst_port, protocol,
-                           'KQL matched session' as detail,
-                           CASE WHEN alert_count > 0 THEN 'Existing IDS alert' ELSE 'Unclassified observation' END as classification
+                           ('KQL matched flow · ' || packet_count || ' pkts / ' || byte_count || ' B') as detail,
+                           CASE WHEN alert_count > 0 THEN 'Existing IDS alert' ELSE 'Suspicious traffic indicator' END as classification,
+                           'flows' as source_table
                     FROM network_flows
                     WHERE {sql_where} AND last_seen >= ?
                     ORDER BY last_seen DESC LIMIT ?
@@ -1738,11 +2029,14 @@ def api_hunting_search():
 
         cur.close()
 
-    # Deduplicate results by (rule_name, src_ip, dst_ip, int(timestamp))
+    # Deduplicate results and enrich uniform forensic fields
     seen = set()
     deduped = []
+    sources_summary = {"alerts": 0, "flows": 0, "packets": 0, "anomalies": 0}
+    unique_ips = set()
+
     for r in results:
-        key = (r.get("rule_name"), r.get("src_ip"), r.get("dst_ip"), int(r.get("timestamp") or 0))
+        key = (r.get("source_table"), r.get("rule_name"), r.get("src_ip"), r.get("dst_ip"), int(r.get("timestamp") or 0), r.get("flow_id"), r.get("alert_id"))
         if key not in seen:
             seen.add(key)
             ts = r.get("timestamp", 0) or 0
@@ -1750,25 +2044,67 @@ def api_hunting_search():
             r["indicator"] = r.get("src_ip") if (r.get("src_ip") and r.get("src_ip") != "127.0.0.1") else (r.get("rule_name") or r.get("indicator") or "Unknown")
             r["context"] = r.get("rule_name") or "Network"
             r["proto_port"] = f"{r.get('protocol', 'IP')}:{r.get('dst_port') or ''}"
+            if r.get("evidence_json"):
+                try:
+                    r["evidence"] = json.loads(r["evidence_json"])
+                except Exception:
+                    r["evidence"] = None
+            src_tbl = r.get("source_table") or "alerts"
+            if src_tbl in sources_summary:
+                sources_summary[src_tbl] += 1
+            elif src_tbl == "packet_events":
+                sources_summary["packets"] += 1
+            if r.get("src_ip") and r.get("src_ip") != "127.0.0.1":
+                unique_ips.add(r["src_ip"])
             deduped.append(r)
 
+    deduped.sort(key=lambda item: float(item.get("timestamp") or 0), reverse=True)
+    sources_summary["unique_sources"] = len(unique_ips)
     duration_ms = round((time.time() - t_start) * 1000, 2)
     return jsonify({
         "type": search_type,
         "preset": preset,
         "total": len(deduped),
         "duration_ms": duration_ms,
-        "results": deduped[:limit]
+        "sources_summary": sources_summary,
+        "results": deduped[:limit],
     })
 
 
-@app.route("/api/traffic/<flow_id>")
-def api_traffic_detail(flow_id: str):
-    """
-    Return comprehensive session detail for a single flow, including
-    associated alerts and recent packet event snapshots.
-    """
-    db = get_db()
+def _decode_tcp_flags(flags_val) -> str:
+    """Decode numeric or string TCP flags bitmask into human-readable flags."""
+    if flags_val is None or flags_val == "":
+        return "—"
+    try:
+        val = int(flags_val, 16) if isinstance(flags_val, str) and flags_val.startswith("0x") else int(flags_val)
+    except (TypeError, ValueError):
+        return str(flags_val)
+    names = []
+    for bit, lbl in ((0x01, "FIN"), (0x02, "SYN"), (0x04, "RST"), (0x08, "PSH"), (0x10, "ACK"), (0x20, "URG")):
+        if val & bit:
+            names.append(lbl)
+    return f"0x{val:02x} ({', '.join(names)})" if names else f"0x{val:02x}"
+
+
+def _format_hex_dump(raw_hex: str | None, max_bytes: int = 512) -> str:
+    """Format raw packet hex string into classic offset + hex + ASCII forensic dump."""
+    if not raw_hex:
+        return ""
+    try:
+        data = bytes.fromhex(raw_hex)[:max_bytes]
+    except ValueError:
+        return ""
+    lines = []
+    for offset in range(0, len(data), 16):
+        chunk = data[offset:offset + 16]
+        hex_part = " ".join(f"{b:02x}" for b in chunk)
+        ascii_part = "".join(chr(b) if 32 <= b <= 126 else "." for b in chunk)
+        lines.append(f"{offset:04x}  {hex_part:<47}  |{ascii_part}|")
+    return "\n".join(lines)
+
+
+def _enrich_flow_forensic_payload(db, flow_id: str) -> dict | None:
+    """Assemble full forensic flow bundle: flow metadata, per-alert evidence logs, endpoint alerts, and packet dumps."""
     from storage.db import _sqlite_lock
     with _sqlite_lock:
         cur = db.cursor()
@@ -1776,35 +2112,83 @@ def api_traffic_detail(flow_id: str):
         flow_row = cur.fetchone()
         if not flow_row:
             cur.close()
-            return jsonify({"error": "Flow not found"}), 404
+            return None
         flow = dict(flow_row)
 
         db_exec(cur, "SELECT * FROM alerts WHERE flow_id = ? ORDER BY timestamp ASC", (flow_id,))
         alerts = [dict(r) for r in cur.fetchall()]
 
+        # Also gather endpoint-related alerts (same src/dst pair) not directly linked by flow_id
+        related_alerts = []
+        src_ip = flow.get("src_ip")
+        dst_ip = flow.get("dst_ip")
+        if src_ip and dst_ip:
+            db_exec(
+                cur,
+                "SELECT * FROM alerts WHERE (flow_id IS NULL OR flow_id != ?) "
+                "AND ((src_ip = ? AND dst_ip = ?) OR (src_ip = ? AND dst_ip = ?)) "
+                "ORDER BY timestamp DESC LIMIT 10",
+                (flow_id, src_ip, dst_ip, dst_ip, src_ip),
+            )
+            related_alerts = [dict(r) for r in cur.fetchall()]
+
         db_exec(cur, "SELECT * FROM packet_events WHERE flow_id = ? ORDER BY packet_index ASC LIMIT 100", (flow_id,))
         packet_events = [dict(r) for r in cur.fetchall()]
         cur.close()
 
-    flow["start_time_str"] = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(flow.get("start_time", 0)))
-    flow["last_time_str"] = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(flow.get("last_time", 0)))
+    flow["start_time_str"] = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(flow.get("start_time") or 0))
+    flow["last_time_str"] = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(flow.get("last_time") or 0))
 
-    for a in alerts:
-        a["time_str"] = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(a.get("timestamp", 0)))
+    for a in alerts + related_alerts:
+        a["time_str"] = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(a.get("timestamp") or 0))
+        a["window_start_str"] = time.strftime("%H:%M:%S", time.localtime(a["window_start"])) if a.get("window_start") else None
+        a["window_end_str"] = time.strftime("%H:%M:%S", time.localtime(a["window_end"])) if a.get("window_end") else None
         if a.get("evidence_json"):
             try:
                 a["evidence"] = json.loads(a["evidence_json"])
             except Exception:
-                pass
+                a["evidence"] = None
+        else:
+            a["evidence"] = None
 
     for p in packet_events:
-        p["time_str"] = time.strftime("%H:%M:%S", time.localtime(p.get("timestamp", 0)))
+        p["time_str"] = time.strftime("%H:%M:%S", time.localtime(p.get("timestamp") or 0))
+        p["tcp_flags_decoded"] = _decode_tcp_flags(p.get("tcp_flags"))
+        p["has_raw_hex"] = bool(p.get("raw_hex"))
+        p["hex_dump"] = _format_hex_dump(p.get("raw_hex")) if p.get("raw_hex") else ""
 
-    return jsonify({
+    return {
         "flow": flow,
         "alerts": alerts,
+        "related_endpoint_alerts": related_alerts,
         "packet_events": packet_events,
-    })
+    }
+
+
+@app.route("/api/traffic/<flow_id>")
+def api_traffic_detail(flow_id: str):
+    """
+    Return comprehensive forensic session detail for a single flow, including
+    per-alert evidence logs, related endpoint alerts, and packet hex/ASCII dumps.
+    """
+    bundle = _enrich_flow_forensic_payload(get_db(), flow_id)
+    if bundle is None:
+        return jsonify({"error": "Flow not found"}), 404
+    return jsonify(bundle)
+
+
+@app.route("/api/traffic/<flow_id>/forensics.json")
+def api_traffic_forensics_export(flow_id: str):
+    """Download complete per-flow & per-alert forensic JSON log bundle."""
+    bundle = _enrich_flow_forensic_payload(get_db(), flow_id)
+    if bundle is None:
+        return jsonify({"error": "Flow not found"}), 404
+    bundle["exported_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    return Response(
+        json.dumps(bundle, indent=2, default=str),
+        mimetype="application/json",
+        headers={"Content-Disposition": f"attachment; filename=forensics_{flow_id[:16]}.json"},
+    )
 
 
 @app.route("/api/traffic/<flow_id>/pcap")
@@ -2490,12 +2874,83 @@ def api_reports_generate():
 # System Telemetry & Audit APIs (Phase 10)
 # ---------------------------------------------------------------------------
 
+_SYS_METRICS_LOCK = threading.Lock()
+_SYS_CPU_PREV: tuple[int, int] | None = None
+_SYS_PPS_PREV: dict[str, Any] = {"ts": 0.0, "cb_pkts": 0, "db_pkts": 0, "db_bytes": 0}
+
+
+def _read_proc_stat_sample() -> tuple[int, int] | None:
+    """Return (idle_jiffies, total_jiffies) from /proc/stat if available."""
+    try:
+        with open("/proc/stat", "r", encoding="utf-8") as sf:
+            first_line = sf.readline().strip()
+        if not first_line.startswith("cpu "):
+            return None
+        parts = [int(x) for x in first_line.split()[1:] if x.isdigit()]
+        if len(parts) < 4:
+            return None
+        idle = parts[3] + (parts[4] if len(parts) > 4 else 0)
+        total = sum(parts)
+        return idle, total
+    except Exception:
+        return None
+
+
+def _read_proc_cpu_percent(load_1m: float, cores: float) -> float:
+    """Compute real CPU utilization % via /proc/stat delta (non-saturating)."""
+    global _SYS_CPU_PREV
+    cur = _read_proc_stat_sample()
+    if cur is None:
+        return round(min(100.0, max(0.0, (load_1m / max(1.0, cores)) * 100.0)), 1)
+
+    with _SYS_METRICS_LOCK:
+        prev = _SYS_CPU_PREV
+        if prev is None:
+            _SYS_CPU_PREV = cur
+
+    if prev is None:
+        # Take a tiny 50ms initial delta so the very first /api/system/metrics call is real.
+        time.sleep(0.05)
+        cur2 = _read_proc_stat_sample()
+        if cur2 is None:
+            return round(min(100.0, max(0.0, (load_1m / max(1.0, cores)) * 100.0)), 1)
+        prev = cur
+        cur = cur2
+        with _SYS_METRICS_LOCK:
+            _SYS_CPU_PREV = cur
+
+    idle_delta = max(0, cur[0] - prev[0])
+    total_delta = max(0, cur[1] - prev[1])
+    with _SYS_METRICS_LOCK:
+        _SYS_CPU_PREV = cur
+
+    if total_delta <= 0:
+        return round(min(100.0, max(0.0, (load_1m / max(1.0, cores)) * 100.0)), 1)
+
+    busy_pct = (1.0 - (idle_delta / total_delta)) * 100.0
+    return round(min(100.0, max(0.0, busy_pct)), 1)
+
+
+def _read_proc_rss_mb() -> float:
+    """Return current NetGuard process resident memory (VmRSS) in MB."""
+    try:
+        with open("/proc/self/status", "r", encoding="utf-8") as sf:
+            for line in sf:
+                if line.startswith("VmRSS:"):
+                    kb = int(line.split(":")[1].strip().split()[0])
+                    return round(kb / 1024.0, 1)
+    except Exception:
+        pass
+    return 0.0
+
+
 @app.route("/api/system/metrics")
 def api_system_metrics():
-    """Return host capabilities, cgroup limits, parallel profiles, and storage stats."""
+    """Return host capabilities, exact CPU/RAM/disk utilization, live PPS throughput, and DB stats."""
     caps = get_system_capabilities()
     profile = select_performance_profile(profile_name=os.getenv("IDS_PERF_PROFILE", "auto"))
     db = get_db()
+    now = time.time()
 
     db_size = 0
     if os.path.exists(config.SQLITE_PATH):
@@ -2506,34 +2961,246 @@ def api_system_metrics():
 
     flow_count = 0
     alert_count = 0
+    db_total_pkts = 0
+    db_total_bytes = 0
+    active_flows_60s = 0
+    recent_pkts_60s = 0
+    recent_bytes_60s = 0
+    baseline_pps = 0.0
+    baseline_bps = 0.0
+
     from storage.db import _sqlite_lock
+    ph = "%s" if _is_postgres() else "?"
     try:
         with _sqlite_lock:
             cur = db.cursor()
-            cur.execute("SELECT COUNT(*) FROM network_flows")
-            flow_count = cur.fetchone()[0]
+            cur.execute(
+                "SELECT COUNT(*), COALESCE(SUM(packet_count), 0), COALESCE(SUM(byte_count), 0) "
+                "FROM network_flows"
+            )
+            frow = cur.fetchone()
+            if frow:
+                flow_count = int(frow[0] or 0)
+                db_total_pkts = int(frow[1] or 0)
+                db_total_bytes = int(frow[2] or 0)
+
+            cur.execute(
+                f"SELECT COUNT(*), COALESCE(SUM(packet_count), 0), COALESCE(SUM(byte_count), 0) "
+                f"FROM network_flows WHERE last_seen >= {ph}",
+                (now - 60.0,),
+            )
+            rrow = cur.fetchone()
+            if rrow:
+                active_flows_60s = int(rrow[0] or 0)
+                recent_pkts_60s = int(rrow[1] or 0)
+                recent_bytes_60s = int(rrow[2] or 0)
+
             cur.execute("SELECT COUNT(*) FROM alerts")
-            alert_count = cur.fetchone()[0]
+            arow = cur.fetchone()
+            alert_count = int(arow[0] or 0) if arow else 0
+
+            try:
+                cur.execute(
+                    f"SELECT metric_name, ewma_val, last_updated FROM traffic_baselines "
+                    f"WHERE metric_name IN ({ph}, {ph})",
+                    ("packets_per_sec", "bytes_per_sec"),
+                )
+                for m_name, ewma_val, last_upd in cur.fetchall():
+                    if last_upd and (now - float(last_upd)) <= 60.0:
+                        if m_name == "packets_per_sec":
+                            baseline_pps = float(ewma_val or 0.0)
+                        elif m_name == "bytes_per_sec":
+                            baseline_bps = float(ewma_val or 0.0)
+            except Exception:
+                pass
             cur.close()
     except Exception:
         pass
 
-    uptime_s = time.time() - _app_start_time
+    uptime_s = now - _app_start_time
+
+    cap_raw = caps if isinstance(caps, dict) else {
+        "physical_cores": getattr(caps, "physical_cores", 1) or 1,
+        "effective_cpu_quota": getattr(caps, "effective_cpu_quota", 1) or 1,
+        "available_ram_mb": getattr(caps, "available_ram_mb", 0) or 0,
+        "load_avg_1m": getattr(caps, "load_avg_1m", 0) or 0,
+    }
+    physical_cores = int(cap_raw.get("physical_cores") or os.cpu_count() or 1)
+    logical_cores = int(os.cpu_count() or physical_cores or 1)
+    eff_quota = float(cap_raw.get("effective_cpu_quota") or logical_cores or 1)
+
+    load_1m = float(cap_raw.get("load_1m") or cap_raw.get("load_avg_1m") or 0.0)
+    load_5m = 0.0
+    load_15m = 0.0
+    try:
+        if hasattr(os, "getloadavg"):
+            l1, l5, l15 = os.getloadavg()
+            if load_1m == 0.0:
+                load_1m = float(l1)
+            load_5m = float(l5)
+            load_15m = float(l15)
+    except Exception:
+        pass
+
+    cpu_pct = _read_proc_cpu_percent(load_1m, max(1.0, eff_quota))
+
+    mem_pct = 0.0
+    mem_total_gb = 0.0
+    mem_used_gb = 0.0
+    mem_avail_gb = 0.0
+    mem_avail_mb = float(cap_raw.get("available_ram_mb") or 0.0)
+    try:
+        meminfo = {}
+        with open("/proc/meminfo", "r", encoding="utf-8") as mf:
+            for line in mf:
+                parts = line.split(":")
+                if len(parts) == 2:
+                    meminfo[parts[0].strip()] = int(parts[1].strip().split()[0])
+        mem_total_kb = meminfo.get("MemTotal", 0)
+        mem_avail_kb = meminfo.get("MemAvailable", 0)
+        if mem_total_kb > 0:
+            mem_used_kb = max(0, mem_total_kb - mem_avail_kb)
+            mem_pct = round((mem_used_kb / mem_total_kb) * 100.0, 1)
+            mem_total_gb = round(mem_total_kb / (1024.0 * 1024.0), 2)
+            mem_used_gb = round(mem_used_kb / (1024.0 * 1024.0), 2)
+            mem_avail_gb = round(mem_avail_kb / (1024.0 * 1024.0), 2)
+            mem_avail_mb = round(mem_avail_kb / 1024.0, 1)
+    except Exception:
+        pass
+
+    proc_rss_mb = _read_proc_rss_mb()
+
+    disk_pct = 0.0
+    disk_total_gb = 0.0
+    disk_used_gb = 0.0
+    disk_free_gb = 0.0
+    try:
+        import shutil
+        target_dir = os.path.dirname(config.SQLITE_PATH) or "."
+        if not os.path.exists(target_dir):
+            target_dir = "."
+        du = shutil.disk_usage(target_dir)
+        if du.total > 0:
+            gb_div = float(1024 ** 3)
+            disk_pct = round((du.used / du.total) * 100.0, 1)
+            disk_total_gb = round(du.total / gb_div, 1)
+            disk_used_gb = round(du.used / gb_div, 1)
+            disk_free_gb = round(du.free / gb_div, 1)
+    except Exception:
+        pass
+
+    # Live PacketProcessingMetrics (callback/extraction/engine PPS & latency)
+    cb_cur = 0.0
+    cb_avg = 0.0
+    cb_peak = 0.0
+    eng_cur = 0.0
+    eng_peak = 0.0
+    total_cb_pkts = 0
+    failed_checks = 0
+    avg_lat_us = 0.0
+    p95_lat_us = 0.0
+    capture_backend = "unknown"
+    adaptive_mode = "HYBRID_NORMAL"
+    fast_parsed_pkts = 0
+    scapy_fallback_pkts = 0
+    queue_depth = 0
+    queue_capacity = 0
+    queue_drops = 0
+    kernel_drops = 0
+    try:
+        from capture.metrics import get_active_metrics
+        snap = get_active_metrics().get_snapshot()
+        tp = snap.get("throughput") or {}
+        ct = snap.get("counters") or {}
+        lt = snap.get("latency") or {}
+        cp = snap.get("capture_pipeline") or {}
+        cb_cur = float(tp.get("callback_pps_current", snap.get("packets_per_sec", 0.0)) or 0.0)
+        cb_avg = float(tp.get("callback_pps_avg", 0.0) or 0.0)
+        cb_peak = float(tp.get("callback_pps_peak", 0.0) or 0.0)
+        eng_cur = float(tp.get("engine_pps_current", 0.0) or 0.0)
+        eng_peak = float(tp.get("engine_pps_peak", 0.0) or 0.0)
+        total_cb_pkts = int(ct.get("callback_packets", 0) or 0)
+        failed_checks = int(ct.get("failed_checks", 0) or 0)
+        avg_lat_us = float(lt.get("avg_latency_us", 0.0) or 0.0)
+        p95_lat_us = float(lt.get("p95_latency_us", 0.0) or 0.0)
+        capture_backend = str(cp.get("backend") or "unknown")
+        adaptive_mode = str(cp.get("adaptive_mode") or "HYBRID_NORMAL")
+        fast_parsed_pkts = int(cp.get("fast_parsed_packets", 0) or 0)
+        scapy_fallback_pkts = int(cp.get("scapy_fallback_packets", 0) or 0)
+        queue_depth = int(cp.get("queue_depth", 0) or 0)
+        queue_capacity = int(cp.get("queue_capacity", 0) or 0)
+        queue_drops = int(cp.get("queue_drops", 0) or 0)
+        kernel_drops = int(cp.get("kernel_drops", 0) or 0)
+    except Exception:
+        pass
+
+    # Delta fallback across polls (handles both single-process pauses and --dashboard-only DB telemetry)
+    delta_cb_pps = 0.0
+    delta_db_pps = 0.0
+    delta_db_kbps = 0.0
+    with _SYS_METRICS_LOCK:
+        prev_ts = float(_SYS_PPS_PREV.get("ts") or 0.0)
+        dt = now - prev_ts if prev_ts > 0 else 0.0
+        if 0.3 <= dt <= 60.0:
+            prev_cb = int(_SYS_PPS_PREV.get("cb_pkts") or 0)
+            prev_db_pkts = int(_SYS_PPS_PREV.get("db_pkts") or 0)
+            prev_db_bytes = int(_SYS_PPS_PREV.get("db_bytes") or 0)
+            if total_cb_pkts > prev_cb:
+                delta_cb_pps = (total_cb_pkts - prev_cb) / dt
+            if db_total_pkts > prev_db_pkts:
+                delta_db_pps = (db_total_pkts - prev_db_pkts) / dt
+            if db_total_bytes > prev_db_bytes:
+                delta_db_kbps = ((db_total_bytes - prev_db_bytes) * 8.0 / 1000.0) / dt
+        _SYS_PPS_PREV["ts"] = now
+        _SYS_PPS_PREV["cb_pkts"] = total_cb_pkts
+        _SYS_PPS_PREV["db_pkts"] = db_total_pkts
+        _SYS_PPS_PREV["db_bytes"] = db_total_bytes
+
+    capture_pps = cb_cur if cb_cur > 0 else (
+        delta_cb_pps if delta_cb_pps > 0 else (
+            delta_db_pps if delta_db_pps > 0 else baseline_pps
+        )
+    )
+    peak_pps = max(cb_peak, eng_peak, capture_pps)
+    avg_pps = cb_avg if cb_avg > 0 else baseline_pps
+
+    if delta_db_kbps > 0:
+        capture_kbps = delta_db_kbps
+    elif baseline_bps > 0:
+        capture_kbps = (baseline_bps * 8.0) / 1000.0
+    elif capture_pps > 0 and recent_pkts_60s > 0 and recent_bytes_60s > 0:
+        avg_pkt_bytes = recent_bytes_60s / recent_pkts_60s
+        capture_kbps = (capture_pps * avg_pkt_bytes * 8.0) / 1000.0
+    else:
+        capture_kbps = 0.0
+
+    cap_interface = getattr(config, "INTERFACE", None) or "auto"
+
+    cap_out = dict(cap_raw)
+    cap_out["load_avg_1m"] = round(load_1m, 2)
+    cap_out["load_1m"] = round(load_1m, 2)
+    cap_out["load_avg_5m"] = round(load_5m, 2)
+    cap_out["load_avg_15m"] = round(load_15m, 2)
+    cap_out["logical_cores"] = logical_cores
+    cap_out["available_ram_mb"] = mem_avail_mb
+
+    if isinstance(profile, dict):
+        profile_out = dict(profile)
+        profile_out.setdefault("name", profile.get("profile", "auto"))
+        profile_out.setdefault("workers", profile.get("worker_count", 1))
+        profile_out.setdefault("batch_size", profile.get("chunk_size", 32))
+    else:
+        profile_out = {
+            "name": getattr(profile, "name", "auto"),
+            "workers": getattr(profile, "worker_count", 1),
+            "batch_size": getattr(profile, "chunk_size", 32),
+        }
 
     return jsonify({
         "uptime_seconds": int(uptime_s),
         "uptime_str": time.strftime("%H:%M:%S", time.gmtime(uptime_s)),
-        "capabilities": caps if isinstance(caps, dict) else {
-            "physical_cores": getattr(caps, "physical_cores", None),
-            "effective_cpu_quota": getattr(caps, "effective_cpu_quota", None),
-            "available_ram_mb": getattr(caps, "available_ram_mb", None),
-            "load_avg_1m": getattr(caps, "load_avg_1m", None),
-        },
-        "performance_profile": profile if isinstance(profile, dict) else {
-            "name": getattr(profile, "name", "auto"),
-            "workers": getattr(profile, "worker_count", 1),
-            "batch_size": getattr(profile, "batch_size", 32),
-        },
+        "capabilities": cap_out,
+        "performance_profile": profile_out,
         "storage": {
             "db_backend": config.DB_BACKEND,
             "sqlite_path": config.SQLITE_PATH,
@@ -2541,7 +3208,46 @@ def api_system_metrics():
             "db_size_mb": round(db_size / (1024 * 1024), 2),
             "flow_count": flow_count,
             "alert_count": alert_count,
-        }
+        },
+        "host_telemetry": {
+            "cpu_percent": cpu_pct,
+            "cpu_cores": logical_cores,
+            "physical_cores": physical_cores,
+            "load_avg_1m": round(load_1m, 2),
+            "load_avg_5m": round(load_5m, 2),
+            "load_avg_15m": round(load_15m, 2),
+            "memory_percent": mem_pct,
+            "mem_used_gb": mem_used_gb,
+            "mem_total_gb": mem_total_gb,
+            "mem_avail_gb": mem_avail_gb,
+            "proc_rss_mb": proc_rss_mb,
+            "disk_percent": disk_pct,
+            "disk_used_gb": disk_used_gb,
+            "disk_free_gb": disk_free_gb,
+            "disk_total_gb": disk_total_gb,
+            "capture_pps": round(capture_pps, 1),
+            "engine_pps": round(eng_cur, 1),
+            "peak_pps": round(peak_pps, 1),
+            "avg_pps": round(avg_pps, 1),
+            "capture_kbps": round(capture_kbps, 1),
+            "total_packets_captured": total_cb_pkts,
+            "failed_checks": failed_checks,
+            "avg_latency_us": round(avg_lat_us, 1),
+            "p95_latency_us": round(p95_lat_us, 1),
+            "interface": cap_interface,
+            "active_flows_60s": active_flows_60s,
+            "db_total_packets": db_total_pkts,
+            "db_total_bytes": db_total_bytes,
+            "capture_backend": capture_backend,
+            "adaptive_mode": adaptive_mode,
+            "fast_parsed_packets": fast_parsed_pkts,
+            "scapy_fallback_packets": scapy_fallback_pkts,
+            "fast_parsed_pct": round((fast_parsed_pkts / max(1, fast_parsed_pkts + scapy_fallback_pkts)) * 100.0, 1) if (fast_parsed_pkts + scapy_fallback_pkts) > 0 else 0.0,
+            "queue_depth": queue_depth,
+            "queue_capacity": queue_capacity,
+            "queue_drops": queue_drops,
+            "kernel_drops": kernel_drops,
+        },
     })
 
 
@@ -2564,6 +3270,77 @@ def api_audit_log():
             except Exception:
                 pass
     return jsonify(rows)
+
+
+@app.route("/api/dns/allowlist", methods=["GET"])
+def api_dns_allowlist():
+    """Return status, source versions, and custom entries for verified DNS exception feeds."""
+    from engine.dns_allowlist import get_allowlist_metadata
+    return jsonify(get_allowlist_metadata(
+        custom_path=getattr(config, "DNS_ALLOWLIST_PATH", "data/dns_allowlist.txt"),
+        cache_path=getattr(config, "DNS_ALLOWLIST_CACHE_PATH", "data/dns_allowlist_cache.json"),
+        trusted_hosts=getattr(config, "TRUSTED_HOSTS", set()),
+        trusted_domains_cfg=getattr(config, "TRUSTED_DOMAINS", ()),
+    ))
+
+
+@app.route("/api/dns/allowlist/refresh", methods=["POST"])
+def api_dns_allowlist_refresh():
+    """Force-refresh CISA .gov and CIRCL MISP warninglists, verify entries, and hot-reload engine."""
+    from engine.dns_allowlist import (
+        refresh_dns_allowlist, load_dns_allowlist, get_allowlist_metadata, notify_allowlist_reload,
+    )
+    cache_path = getattr(config, "DNS_ALLOWLIST_CACHE_PATH", "data/dns_allowlist_cache.json")
+    custom_path = getattr(config, "DNS_ALLOWLIST_PATH", "data/dns_allowlist.txt")
+    refresh_dns_allowlist(cache_path=cache_path)
+    merged = load_dns_allowlist(
+        custom_path=custom_path,
+        cache_path=cache_path,
+        trusted_hosts=getattr(config, "TRUSTED_HOSTS", set()),
+        trusted_domains_cfg=getattr(config, "TRUSTED_DOMAINS", ()),
+        download_if_stale=False,
+    )
+    notify_allowlist_reload(merged)
+    return jsonify(get_allowlist_metadata(
+        custom_path=custom_path,
+        cache_path=cache_path,
+        trusted_hosts=getattr(config, "TRUSTED_HOSTS", set()),
+        trusted_domains_cfg=getattr(config, "TRUSTED_DOMAINS", ()),
+    ))
+
+
+@app.route("/api/dns/allowlist/custom", methods=["POST"])
+def api_dns_allowlist_custom():
+    """Add or remove a strictly validated local DNS exception and hot-reload engine."""
+    from engine.dns_allowlist import (
+        save_custom_allowlist_entry, load_dns_allowlist, get_allowlist_metadata, notify_allowlist_reload,
+    )
+    data = request.get_json(silent=True) or {}
+    domain = (data.get("domain") or "").strip()
+    remove = bool(data.get("remove", False))
+    custom_path = getattr(config, "DNS_ALLOWLIST_PATH", "data/dns_allowlist.txt")
+    cache_path = getattr(config, "DNS_ALLOWLIST_CACHE_PATH", "data/dns_allowlist_cache.json")
+
+    ok, msg = save_custom_allowlist_entry(custom_path, domain, remove=remove)
+    if not ok:
+        return jsonify({"error": msg}), 400
+
+    merged = load_dns_allowlist(
+        custom_path=custom_path,
+        cache_path=cache_path,
+        trusted_hosts=getattr(config, "TRUSTED_HOSTS", set()),
+        trusted_domains_cfg=getattr(config, "TRUSTED_DOMAINS", ()),
+        download_if_stale=False,
+    )
+    notify_allowlist_reload(merged)
+    meta = get_allowlist_metadata(
+        custom_path=custom_path,
+        cache_path=cache_path,
+        trusted_hosts=getattr(config, "TRUSTED_HOSTS", set()),
+        trusted_domains_cfg=getattr(config, "TRUSTED_DOMAINS", ()),
+    )
+    meta["message"] = msg
+    return jsonify(meta)
 
 
 if __name__ == "__main__":

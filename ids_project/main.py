@@ -35,7 +35,8 @@ sys.path.insert(0, os.path.dirname(__file__))
 import config
 from storage.db import get_connection, init_db, register_alert_persistence_hook
 from engine.blocklist import load_blocklist
-from engine.rules import RuleEngine
+from engine.dns_allowlist import load_dns_allowlist
+from engine.rules import RuleEngine, DnsRule
 from capture.sniffer import start_sniff
 from analysis.aggregator import run_analysis
 from storage.db import prune_old_alerts
@@ -153,6 +154,26 @@ def main(argv=None):
         engine = RuleEngine(_worker_conn(), blocklist, config)
         engine.set_flow_tracker(flow_tracker)
         logger.info(f"Rule engine ready ({len(engine.rules)} rules) with forensic FlowTracker")
+
+        # Non-blocking background refresh of authoritative CISA .gov + CIRCL MISP DNS allowlists
+        def _refresh_dns_allowlist_bg():
+            try:
+                updated = load_dns_allowlist(
+                    custom_path=getattr(config, "DNS_ALLOWLIST_PATH", "data/dns_allowlist.txt"),
+                    cache_path=getattr(config, "DNS_ALLOWLIST_CACHE_PATH", "data/dns_allowlist_cache.json"),
+                    trusted_hosts=getattr(config, "TRUSTED_HOSTS", set()),
+                    trusted_domains_cfg=getattr(config, "TRUSTED_DOMAINS", ()),
+                    download_if_stale=True,
+                    max_age_hours=getattr(config, "DNS_ALLOWLIST_MAX_AGE_HOURS", 24),
+                )
+                for r in engine.rules:
+                    if isinstance(r, DnsRule):
+                        r.set_trusted_freq_domains(updated)
+                logger.info(f"DNS allowlist background sync complete ({len(updated)} verified domains)")
+            except Exception as exc:
+                logger.debug(f"DNS allowlist background sync skipped/failed: {exc}")
+
+        threading.Thread(target=_refresh_dns_allowlist_bg, name="dns-allowlist-sync", daemon=True).start()
 
         # ── 4. Notifications Outbox ──
         outbox_mgr = get_outbox_manager(conn=_worker_conn(), min_severity="medium")

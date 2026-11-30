@@ -57,6 +57,14 @@ POSTGRES_URL = os.getenv("POSTGRES_URL", "")            # e.g. postgresql://user
 BLOCKLIST_PATH = os.getenv("BLOCKLIST_PATH", "data/blocklist.txt")
 BLOCKLIST_URL = "https://feodotracker.abuse.ch/downloads/ipblocklist.txt"
 
+# --- Verified DNS Allowlist Feeds (Government .gov + CIRCL MISP + local hosts) ---
+DNS_ALLOWLIST_PATH = os.getenv("DNS_ALLOWLIST_PATH", "data/dns_allowlist.txt")
+DNS_ALLOWLIST_CACHE_PATH = os.getenv("DNS_ALLOWLIST_CACHE_PATH", "data/dns_allowlist_cache.json")
+DNS_ALLOWLIST_MAX_AGE_HOURS = _detection_int("DNS_ALLOWLIST_MAX_AGE_HOURS", 24)
+TRUSTED_DOMAINS: tuple[str, ...] = tuple(
+    d.strip().lower() for d in os.getenv("IDS_TRUSTED_DOMAINS", "").split(",") if d.strip()
+)
+
 # --- ARP table (persistent IP→MAC mapping) ---
 ARP_TABLE_PATH = "data/arp_table.json"
 

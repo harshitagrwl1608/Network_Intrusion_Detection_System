@@ -33,7 +33,7 @@ class ReverseDNSResolver:
 
     def __init__(
         self,
-        max_workers: int = 8,
+        max_workers: Optional[int] = None,
         positive_ttl_s: float = 3600.0,
         negative_ttl_s: float = 300.0,
         timeout_s: float = 1.0,
@@ -45,6 +45,13 @@ class ReverseDNSResolver:
             positive_ttl_s = cache_ttl
         if negative_ttl is not None:
             negative_ttl_s = negative_ttl
+        if max_workers is None:
+            try:
+                from parallel.profile import resolve_performance_profile
+                max_workers = int(resolve_performance_profile().get("io_workers", 8))
+            except Exception:
+                import os as _os
+                max_workers = max(4, min(32, (_os.cpu_count() or 2) * 2))
 
         self.positive_ttl_s = positive_ttl_s
         self.negative_ttl_s = negative_ttl_s

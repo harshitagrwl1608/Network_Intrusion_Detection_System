@@ -261,3 +261,173 @@ def test_flow_tracker_deferred_raw_hex_materialization(isolated_dashboard):
         tracker.stop()
 
 
+def test_overview_telemetry_and_system_host_metrics(isolated_dashboard):
+    """Verify /api/overview/telemetry and /api/system/metrics host_telemetry return real aggregates."""
+    d_app, _ = isolated_dashboard
+    from storage.db import write_alert
+    from storage.forensics_db import upsert_network_flow
+
+    conn = d_app.get_db()
+    now = time.time()
+    write_alert(conn, {
+        "timestamp": now - 60,
+        "rule_name": "PORT_SCAN",
+        "src_ip": "192.168.1.50",
+        "dst_ip": "10.0.0.10",
+        "dst_port": 22,
+        "protocol": "TCP",
+        "severity": "high",
+        "detail": "Vertical scan",
+    })
+    upsert_network_flow(conn, {
+        "flow_id": "flow-overview-1",
+        "start_time": now - 120,
+        "last_seen": now - 30,
+        "src_ip": "192.168.1.50",
+        "dst_ip": "10.0.0.10",
+        "src_port": 44444,
+        "dst_port": 22,
+        "protocol": "TCP",
+        "packet_count": 42,
+        "byte_count": 4096,
+    })
+
+    client = d_app.app.test_client()
+    r = client.get("/api/overview/telemetry?days=7")
+    assert r.status_code == 200
+    data = r.get_json()
+    assert data["total_alerts"] >= 1
+    assert data["high_alerts"] >= 1
+    assert data["total_bytes"] >= 4096
+    assert data["active_flows"] >= 1
+    assert len(data["sparklines"]["alerts"]) == 14
+    assert len(data["top_attack_types"]) >= 1
+
+    sm = client.get("/api/system/metrics")
+    assert sm.status_code == 200
+    sm_data = sm.get_json()
+    assert "host_telemetry" in sm_data
+    ht = sm_data["host_telemetry"]
+    assert 0.0 <= ht["cpu_percent"] <= 100.0
+    assert 0.0 <= ht["memory_percent"] <= 100.0
+    assert 0.0 <= ht["disk_percent"] <= 100.0
+    assert ht["cpu_cores"] >= 1
+    assert ht["mem_total_gb"] > 0
+    assert ht["disk_total_gb"] > 0
+    assert ht["db_total_packets"] >= 42
+    assert "capture_pps" in ht and ht["capture_pps"] >= 0.0
+    assert "peak_pps" in ht and "avg_pps" in ht and "capture_kbps" in ht
+    assert "name" in sm_data["performance_profile"]
+    assert "load_1m" in sm_data["capabilities"]
+
+    # Verify PacketProcessingMetrics live throughput feeds capture_pps cleanly
+    from capture.metrics import PacketProcessingMetrics, get_active_metrics, set_active_metrics
+    prev_metrics = get_active_metrics()
+    live_m = PacketProcessingMetrics(latency_ring_size=64)
+    try:
+        set_active_metrics(live_m)
+        for _ in range(50):
+            live_m.record_callback()
+            live_m.record_extraction_success()
+            live_m.record_engine_submission()
+            live_m.record_check_completed(0.0002)
+        live_m.tick(now=live_m._last_tick_time + 1.0)
+        sm2 = client.get("/api/system/metrics").get_json()["host_telemetry"]
+        assert sm2["capture_pps"] >= 40.0
+        assert sm2["peak_pps"] >= sm2["capture_pps"]
+        assert sm2["total_packets_captured"] == 50
+    finally:
+        set_active_metrics(prev_metrics)
+
+
+def test_hunting_correlation_and_flow_forensic_drawer_bundle(isolated_dashboard):
+    """Verify Threat Hunting returns alert_id/flow_id/evidence and Flow Detail includes hex dump & forensic export."""
+    d_app, _ = isolated_dashboard
+    import json as _json
+    from storage.db import write_alert
+    from storage.forensics_db import upsert_network_flow, write_packet_event
+
+    conn = d_app.get_db()
+    now = time.time()
+    flow_id = "flow-forensic-1"
+    alert_id = write_alert(conn, {
+        "timestamp": now - 10,
+        "rule_name": "PAYLOAD_HIT",
+        "rule_version": "1.24",
+        "src_ip": "192.168.1.99",
+        "dst_ip": "10.0.0.20",
+        "src_port": 55555,
+        "dst_port": 80,
+        "protocol": "TCP",
+        "severity": "high",
+        "confidence": "HIGH",
+        "detail": "SQL injection matched",
+        "evidence_json": _json.dumps({"signature": "SQL_INJECTION", "matched": "UNION SELECT"}),
+        "window_start": now - 20,
+        "window_end": now - 10,
+        "flow_id": flow_id,
+    })
+    upsert_network_flow(conn, {
+        "flow_id": flow_id,
+        "start_time": now - 30,
+        "last_seen": now - 10,
+        "src_ip": "192.168.1.99",
+        "dst_ip": "10.0.0.20",
+        "src_port": 55555,
+        "dst_port": 80,
+        "protocol": "TCP",
+        "http_method": "GET",
+        "http_host": "app.internal",
+        "packet_count": 5,
+        "byte_count": 1024,
+        "alert_count": 1,
+        "last_alert_id": alert_id,
+    })
+    write_packet_event(conn, {
+        "event_id": "evt-forensic-1",
+        "timestamp": now - 10,
+        "flow_id": flow_id,
+        "src_ip": "192.168.1.99",
+        "dst_ip": "10.0.0.20",
+        "src_port": 55555,
+        "dst_port": 80,
+        "protocol": "TCP",
+        "packet_len": 16,
+        "tcp_flags": 0x18,
+        "payload_preview": "GET /?q=UNION",
+        "raw_hex": b"GET /?q=UNION\r\n".hex(),
+        "alert_id": alert_id,
+        "packet_index": 0,
+    })
+
+    client = d_app.app.test_client()
+
+    # 1. Threat Hunting preset all_alerted_flows with hours=0
+    hunt_resp = client.get("/api/hunting/search?type=preset&preset=all_alerted_flows&hours=0")
+    assert hunt_resp.status_code == 200
+    hunt = hunt_resp.get_json()
+    assert hunt["total"] >= 1
+    assert hunt["sources_summary"]["alerts"] >= 1
+    assert any(r.get("flow_id") == flow_id and r.get("alert_id") == alert_id for r in hunt["results"])
+
+    # 2. Flow detail includes per-alert evidence, decoded TCP flags, and wire hex dump
+    fd_resp = client.get(f"/api/traffic/{flow_id}")
+    assert fd_resp.status_code == 200
+    fd = fd_resp.get_json()
+    assert len(fd["alerts"]) == 1
+    assert fd["alerts"][0]["evidence"]["signature"] == "SQL_INJECTION"
+    assert fd["alerts"][0]["window_start_str"] is not None
+    assert "PSH" in fd["packet_events"][0]["tcp_flags_decoded"]
+    assert "ACK" in fd["packet_events"][0]["tcp_flags_decoded"]
+    assert "UNION" in fd["packet_events"][0]["hex_dump"]
+
+    # 3. Forensic JSON bundle download
+    exp_resp = client.get(f"/api/traffic/{flow_id}/forensics.json")
+    assert exp_resp.status_code == 200
+    bundle = _json.loads(exp_resp.data.decode("utf-8"))
+    assert bundle["flow"]["flow_id"] == flow_id
+    assert len(bundle["alerts"]) == 1
+
+
+
+

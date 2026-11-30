@@ -7,9 +7,17 @@
 
 // ── State variables ──
 let activityChart = null;
+let trafficOverviewChart = null;
+let attackTypesDonut = null;
+let _overviewDays = 7;
 let _sseSource = null;
-let _activeTab = "live";          // "live" | "history"
-let _historyDays = 1;
+let _activeTab = "all";           // "all" | "live" | "history"
+let _historyDays = 7;
+let _serverClockOffsetMs = 0;
+let _uptimeBaseSeconds = null;
+let _uptimeSyncedAtMs = 0;
+let _sidebarAlertCount = 0;
+let _sidebarDbSummary = "";
 let _alertsCache = [];
 let _rulesMetadataCache = [];
 let _currentTrafficPage = 1;
@@ -77,6 +85,394 @@ function escapeHtml(str) {
     .replace(/'/g, "&#039;");
 }
 
+// ── Sidebar & Topbar Helpers ──
+function toggleSidebar() {
+  const sb = document.getElementById("app-sidebar");
+  if (sb) sb.classList.toggle("collapsed");
+}
+
+function handleGlobalSearch(rawQuery) {
+  const q = (rawQuery || "").trim();
+  if (!q) return;
+  if (q.includes(":") || q.includes("/") || /^\d{1,3}\.\d{1,3}\./.test(q)) {
+    const kql = q.includes(":") ? q : `src_ip : "${q}" or dst_ip : "${q}"`;
+    switchWorkspace("traffic");
+    const input = document.getElementById("traffic-kql-input");
+    if (input) input.value = kql;
+    if (typeof executeKqlSearch === "function") executeKqlSearch(1);
+  } else {
+    switchWorkspace("hunting");
+    const hInput = document.getElementById("hunting-query-input");
+    if (hInput) hInput.value = q;
+    if (typeof runThreatHunt === "function") runThreatHunt();
+  }
+}
+
+function setOverviewChartMode(mode) {
+  const tlWrap = document.getElementById("timeline-chart-wrap");
+  const ruleWrap = document.getElementById("rules-chart-wrap");
+  const btnTl = document.getElementById("btn-chart-timeline");
+  const btnRules = document.getElementById("btn-chart-rules");
+  if (mode === "rules") {
+    tlWrap?.classList.add("hidden");
+    ruleWrap?.classList.remove("hidden");
+    btnTl?.classList.remove("active");
+    btnRules?.classList.add("active");
+  } else {
+    ruleWrap?.classList.add("hidden");
+    tlWrap?.classList.remove("hidden");
+    btnRules?.classList.remove("active");
+    btnTl?.classList.add("active");
+  }
+}
+
+function onOverviewRangeChange(days) {
+  _overviewDays = parseInt(days, 10) || 7;
+  loadOverviewTelemetry(_overviewDays);
+}
+
+function renderSparklineSvg(elId, values, strokeColor) {
+  const el = document.getElementById(elId);
+  if (!el) return;
+  const pts = Array.isArray(values) && values.length >= 2 ? values : [0, 0, 0, 0];
+  const w = 120, h = 26, pad = 2;
+  const maxVal = Math.max(...pts, 1);
+  const stepX = (w - pad * 2) / Math.max(1, pts.length - 1);
+  const coords = pts.map((v, i) => {
+    const x = (pad + i * stepX).toFixed(1);
+    const y = (h - pad - ((v / maxVal) * (h - pad * 2))).toFixed(1);
+    return `${x},${y}`;
+  });
+  const linePath = `M ${coords.join(" L ")}`;
+  const areaPath = `${linePath} L ${(w - pad).toFixed(1)},${h} L ${pad},${h} Z`;
+  const gradId = `spg-${elId}`;
+  el.innerHTML = `
+    <svg viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" aria-hidden="true">
+      <defs>
+        <linearGradient id="${gradId}" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="${strokeColor}" stop-opacity="0.32"/>
+          <stop offset="100%" stop-color="${strokeColor}" stop-opacity="0"/>
+        </linearGradient>
+      </defs>
+      <path d="${areaPath}" fill="url(#${gradId})"/>
+      <path d="${linePath}" fill="none" stroke="${strokeColor}" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+    </svg>
+  `;
+}
+
+function initOverviewCharts() {
+  const tlCanvas = document.getElementById("trafficOverviewChart");
+  if (tlCanvas) {
+    trafficOverviewChart = new Chart(tlCanvas.getContext("2d"), {
+      type: "line",
+      data: { labels: [], datasets: [] },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        interaction: { mode: "index", intersect: false },
+        plugins: {
+          legend: {
+            labels: { color: "#94a3b8", font: { family: "'Inter', sans-serif", size: 11 }, usePointStyle: true, boxWidth: 8 },
+          },
+          tooltip: {
+            backgroundColor: "rgba(15, 23, 42, 0.95)",
+            borderColor: "rgba(99, 130, 255, 0.25)",
+            borderWidth: 1,
+            titleColor: "#e2e8f0",
+            bodyColor: "#cbd5e1",
+          },
+        },
+        scales: {
+          x: {
+            ticks: { color: "#64748b", font: { size: 10, family: "'JetBrains Mono', monospace" }, maxTicksLimit: 8 },
+            grid: { color: "rgba(99, 130, 255, 0.05)" },
+          },
+          y: {
+            beginAtZero: true,
+            ticks: { color: "#64748b", font: { size: 10 } },
+            grid: { color: "rgba(99, 130, 255, 0.07)" },
+          },
+        },
+      },
+    });
+  }
+
+  const dCanvas = document.getElementById("attackTypesDonut");
+  if (dCanvas) {
+    attackTypesDonut = new Chart(dCanvas.getContext("2d"), {
+      type: "doughnut",
+      data: { labels: [], datasets: [{ data: [], backgroundColor: [], borderWidth: 0 }] },
+      options: {
+        responsive: true,
+        maintainAspectRatio: true,
+        cutout: "70%",
+        plugins: {
+          legend: { display: false },
+          tooltip: {
+            backgroundColor: "rgba(15, 23, 42, 0.95)",
+            borderColor: "rgba(99, 130, 255, 0.25)",
+            borderWidth: 1,
+          },
+        },
+      },
+    });
+  }
+}
+
+const DONUT_PALETTE = ["#3b82f6", "#ef4444", "#f59e0b", "#10b981", "#a855f7", "#64748b"];
+
+async function loadOverviewTelemetry(days = _overviewDays) {
+  try {
+    const data = await fetchWithTimeout(`/api/overview/telemetry?days=${days}`).then(r => r.json());
+    const winTag = document.getElementById("kpi-win-tag-1");
+    if (winTag) winTag.textContent = days === 1 ? "24h" : `${days}d`;
+
+    const totEl = document.getElementById("kpi-total-alerts");
+    if (totEl) totEl.textContent = (data.total_alerts ?? 0).toLocaleString();
+    const highEl = document.getElementById("kpi-high-alerts");
+    if (highEl) highEl.textContent = (data.high_alerts ?? 0).toLocaleString();
+    const bytesEl = document.getElementById("kpi-traffic-bytes");
+    if (bytesEl) bytesEl.textContent = formatBytes(data.total_bytes || 0);
+    const pktsSub = document.getElementById("kpi-packets-sub");
+    if (pktsSub) pktsSub.textContent = `${(data.total_packets ?? 0).toLocaleString()} pkts`;
+    const devEl = document.getElementById("device-count");
+    if (devEl) devEl.textContent = (data.device_count ?? 0).toLocaleString();
+    const flowSub = document.getElementById("kpi-flows-sub");
+    if (flowSub) flowSub.textContent = `${(data.active_flows ?? 0).toLocaleString()} flows`;
+
+    const setDelta = (id, val) => {
+      const el = document.getElementById(id);
+      if (!el) return;
+      if (val === null || val === undefined) {
+        el.textContent = "baseline";
+        el.className = "kpi-delta";
+      } else {
+        const arrow = val >= 0 ? "↑" : "↓";
+        el.textContent = `${arrow} ${Math.abs(val)}%`;
+        el.className = `kpi-delta ${val > 0 ? "up" : "down"}`;
+      }
+    };
+    setDelta("delta-alerts", data.deltas?.alerts_pct);
+    setDelta("delta-high", data.deltas?.high_pct);
+
+    const sp = data.sparklines || {};
+    renderSparklineSvg("spark-alerts", sp.alerts, "#3b82f6");
+    renderSparklineSvg("spark-high", sp.high, "#ef4444");
+    renderSparklineSvg("spark-bytes", sp.bytes, "#38bdf8");
+    renderSparklineSvg("spark-flows", sp.flows, "#a855f7");
+    renderSparklineSvg("spark-scans", sp.scans, "#10b981");
+
+    // Traffic & Threat Timeline
+    const tl = data.traffic_timeline || {};
+    if (trafficOverviewChart && Array.isArray(tl.labels)) {
+      trafficOverviewChart.data.labels = tl.labels;
+      trafficOverviewChart.data.datasets = [
+        {
+          label: "Traffic Packets",
+          data: tl.packets || [],
+          borderColor: "#3b82f6",
+          backgroundColor: "rgba(59, 130, 246, 0.12)",
+          fill: true,
+          tension: 0.35,
+          pointRadius: 2.5,
+          borderWidth: 2,
+        },
+        {
+          label: "Suspicious Alerts",
+          data: tl.suspicious || [],
+          borderColor: "#f59e0b",
+          backgroundColor: "rgba(245, 158, 11, 0.08)",
+          fill: false,
+          tension: 0.35,
+          pointRadius: 2.5,
+          borderWidth: 2,
+        },
+        {
+          label: "High / Critical",
+          data: tl.malicious || [],
+          borderColor: "#ef4444",
+          backgroundColor: "rgba(239, 68, 68, 0.1)",
+          fill: false,
+          tension: 0.35,
+          pointRadius: 2.5,
+          borderWidth: 2,
+        },
+      ];
+      trafficOverviewChart.update();
+    }
+
+    // Donut + Legend
+    const types = data.top_attack_types || [];
+    const donutTotal = document.getElementById("donut-total-count");
+    if (donutTotal) donutTotal.textContent = (data.total_alerts ?? 0).toLocaleString();
+    const legendEl = document.getElementById("attack-types-legend");
+
+    if (attackTypesDonut) {
+      if (types.length) {
+        attackTypesDonut.data.labels = types.map(t => t.label);
+        attackTypesDonut.data.datasets[0].data = types.map(t => t.count);
+        attackTypesDonut.data.datasets[0].backgroundColor = types.map((_, i) => DONUT_PALETTE[i % DONUT_PALETTE.length]);
+      } else {
+        attackTypesDonut.data.labels = ["No Alerts"];
+        attackTypesDonut.data.datasets[0].data = [1];
+        attackTypesDonut.data.datasets[0].backgroundColor = ["rgba(148,163,184,0.2)"];
+      }
+      attackTypesDonut.update();
+    }
+
+    if (legendEl) {
+      if (!types.length) {
+        legendEl.innerHTML = `<div class="empty-state" style="padding:12px 0;">No alerts in selected window.</div>`;
+      } else {
+        legendEl.innerHTML = types.map((t, i) => `
+          <div class="donut-legend-item">
+            <div class="donut-legend-left">
+              <span class="donut-swatch" style="background:${DONUT_PALETTE[i % DONUT_PALETTE.length]}"></span>
+              <span class="donut-legend-name" title="${escapeHtml(t.rule_name)}">${escapeHtml(t.label)}</span>
+            </div>
+            <span class="donut-legend-val">${t.pct}% (${t.count})</span>
+          </div>
+        `).join("");
+      }
+    }
+  } catch (e) {
+    console.warn("Overview telemetry load failed:", e);
+  }
+}
+
+function _formatDateTimeLocal(ms) {
+  const d = new Date(ms);
+  const p = n => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+}
+
+function _formatDurationHMS(totalSeconds) {
+  const s = Math.max(0, Math.floor(totalSeconds));
+  const hrs = Math.floor(s / 3600);
+  const mins = Math.floor((s % 3600) / 60);
+  const secs = s % 60;
+  const p = n => String(n).padStart(2, "0");
+  return `${p(hrs)}:${p(mins)}:${p(secs)}`;
+}
+
+function startLiveClockTicker() {
+  setInterval(() => {
+    const st = document.getElementById("server-time");
+    if (st) {
+      st.textContent = _formatDateTimeLocal(Date.now() + _serverClockOffsetMs);
+    }
+    if (_uptimeBaseSeconds !== null) {
+      const elapsed = Math.floor((Date.now() - _uptimeSyncedAtMs) / 1000);
+      const upStr = _formatDurationHMS(_uptimeBaseSeconds + Math.max(0, elapsed));
+      const sbSub = document.getElementById("sidebar-status-sub");
+      if (sbSub) {
+        sbSub.textContent = `Up ${upStr} · ${_sidebarAlertCount} alerts`;
+      }
+      const metaEl = document.getElementById("sys-status-meta");
+      if (metaEl && _sidebarDbSummary) {
+        metaEl.textContent = `Uptime: ${upStr} · ${_sidebarDbSummary}`;
+      }
+    }
+  }, 1000);
+}
+
+let _sysMetricsInFlight = false;
+
+function _formatBitrate(kbps) {
+  const k = Number(kbps || 0);
+  if (k >= 1000) return `${(k / 1000).toFixed(2)} Mbps`;
+  return `${k.toFixed(1)} kbps`;
+}
+
+async function loadSystemStatusBars() {
+  if (_sysMetricsInFlight) return;
+  _sysMetricsInFlight = true;
+  try {
+    const sys = await fetchWithTimeout("/api/system/metrics").then(r => r.json());
+    const ht = sys.host_telemetry || {};
+    const cpu = Math.min(100, Math.max(0, Number(ht.cpu_percent || 0)));
+    const mem = Math.min(100, Math.max(0, Number(ht.memory_percent || 0)));
+    const disk = Math.min(100, Math.max(0, Number(ht.disk_percent || 0)));
+    const pps = Number(ht.capture_pps || 0);
+    const kbps = Number(ht.capture_kbps || 0);
+    const ppsPct = Math.min(100, pps > 0 ? Math.max(8, Math.log10(pps + 1) * 28) : 0);
+
+    const setBar = (pctId, barId, val, label) => {
+      const pEl = document.getElementById(pctId);
+      const bEl = document.getElementById(barId);
+      if (pEl) pEl.textContent = label ?? `${val.toFixed(1)}%`;
+      if (bEl) bEl.style.width = `${val}%`;
+    };
+    const setSub = (id, text) => {
+      const el = document.getElementById(id);
+      if (el) el.textContent = text;
+    };
+
+    const cpuHeadline = ht.cpu_cores
+      ? `${cpu.toFixed(1)}% · ${ht.cpu_cores} cores`
+      : `${cpu.toFixed(1)}%`;
+    setBar("sys-cpu-pct", "sys-cpu-bar", cpu, cpuHeadline);
+    setSub(
+      "sys-cpu-sub",
+      `Load 1m/5m/15m: ${Number(ht.load_avg_1m || 0).toFixed(2)} / ${Number(ht.load_avg_5m || 0).toFixed(2)} / ${Number(ht.load_avg_15m || 0).toFixed(2)}${ht.physical_cores ? ` · ${ht.physical_cores}C/${ht.cpu_cores || ht.physical_cores}T` : ""}`
+    );
+
+    const memHeadline = ht.mem_total_gb
+      ? `${mem.toFixed(1)}% · ${Number(ht.mem_used_gb || 0).toFixed(2)} / ${Number(ht.mem_total_gb).toFixed(2)} GB`
+      : `${mem.toFixed(1)}%`;
+    setBar("sys-mem-pct", "sys-mem-bar", mem, memHeadline);
+    setSub(
+      "sys-mem-sub",
+      `Free RAM: ${Number(ht.mem_avail_gb || 0).toFixed(2)} GB · NetGuard RSS: ${Number(ht.proc_rss_mb || 0).toFixed(1)} MB`
+    );
+
+    const diskHeadline = ht.disk_total_gb
+      ? `${disk.toFixed(1)}% · ${Number(ht.disk_used_gb || 0).toFixed(1)} / ${Number(ht.disk_total_gb).toFixed(1)} GB`
+      : `${disk.toFixed(1)}%`;
+    setBar("sys-disk-pct", "sys-disk-bar", disk, diskHeadline);
+    setSub(
+      "sys-disk-sub",
+      `Free: ${Number(ht.disk_free_gb || 0).toFixed(1)} GB · Active Flows (60s): ${Number(ht.active_flows_60s || 0).toLocaleString()}`
+    );
+
+    const ppsHeadline = kbps > 0
+      ? `${pps.toFixed(1)} pps · ${_formatBitrate(kbps)}`
+      : `${pps.toFixed(1)} pps`;
+    setBar("sys-pps-val", "sys-pps-bar", ppsPct, ppsHeadline);
+    const totalPkts = Number(ht.total_packets_captured || ht.db_total_packets || 0);
+    const dropsTotal = Number(ht.queue_drops || 0) + Number(ht.kernel_drops || 0);
+    const pipeTag = ht.capture_backend && ht.capture_backend !== "unknown"
+      ? ` · ${ht.adaptive_mode || "HYBRID"} (${Number(ht.fast_parsed_pct || 0).toFixed(0)}% fast · drops ${dropsTotal})`
+      : "";
+    setSub(
+      "sys-pps-sub",
+      `Peak: ${Number(ht.peak_pps || 0).toFixed(1)} pps · Avg: ${Number(ht.avg_pps || 0).toFixed(1)} pps · Lat: ${Number(ht.avg_latency_us || 0).toFixed(0)} µs · ${totalPkts.toLocaleString()} pkts (${ht.interface || "auto"})${pipeTag}`
+    );
+
+    if (typeof sys.uptime_seconds === "number") {
+      _uptimeBaseSeconds = sys.uptime_seconds;
+      _uptimeSyncedAtMs = Date.now();
+    }
+    if (sys.storage) {
+      _sidebarAlertCount = sys.storage.alert_count ?? _sidebarAlertCount;
+      _sidebarDbSummary = `DB: ${sys.storage.db_size_mb} MB (${Number(sys.storage.flow_count || 0).toLocaleString()} flows · ${Number(ht.db_total_packets || 0).toLocaleString()} logged pkts)`;
+    }
+
+    const metaEl = document.getElementById("sys-status-meta");
+    if (metaEl && sys.storage) {
+      metaEl.textContent = `Uptime: ${sys.uptime_str || "—"} · ${_sidebarDbSummary}`;
+    }
+    const sbSub = document.getElementById("sidebar-status-sub");
+    if (sbSub && sys.storage) {
+      sbSub.textContent = `Up ${sys.uptime_str || "00:00:00"} · ${_sidebarAlertCount} alerts`;
+    }
+  } catch (e) {
+    console.warn("System status bars failed:", e);
+  } finally {
+    _sysMetricsInFlight = false;
+  }
+}
+
 // ── Toast Notifications ──
 function showToast(message, type = "success") {
   const container = document.getElementById("toast-container");
@@ -115,6 +511,19 @@ function switchWorkspace(name) {
   } else if (name === "settings") {
     loadSettings();
     loadNotificationConfig();
+  } else if (name === "alerts") {
+    if (_activeTab === "all") loadAllAlerts();
+    else if (_activeTab === "live") loadLiveAlerts();
+    else loadHistory(_historyDays);
+  } else if (name === "hunting") {
+    const tbody = document.getElementById("hunting-results-tbody");
+    if (tbody && tbody.querySelector(".empty-state") && !document.getElementById("hunting-query-input")?.value?.trim()) {
+      applyHuntingPreset("all_alerted_flows");
+    }
+  } else if (name === "calendar") {
+    renderCalendar(_calYear, _calMonth);
+    if (_calSelectedDay) calSelectDay(_calSelectedDay);
+    else calLoadTodaySummary();
   } else if (name === "overview") {
     loadRecentAlerts();
   }
@@ -216,15 +625,18 @@ async function loadStatus() {
     const tv = document.getElementById("threat-level");
     if (tv) {
       tv.textContent = label;
-      tv.className = "stat-value " + level;
+      tv.className = "kpi-inline-threat " + level;
     }
     const ac = document.getElementById("alert-count");
     if (ac) ac.textContent = data.alert_count_1h ?? 0;
     const scans = (data.rule_breakdown || {})["PORT_SCAN"] ?? 0;
     const sc = document.getElementById("scan-count");
     if (sc) sc.textContent = scans;
+    if (typeof data.server_epoch === "number") {
+      _serverClockOffsetMs = (data.server_epoch * 1000) - Date.now();
+    }
     const st = document.getElementById("server-time");
-    if (st) st.textContent = data.server_time || "";
+    if (st) st.textContent = data.server_time || _formatDateTimeLocal(Date.now() + _serverClockOffsetMs);
     if (data.active_rules_count) {
       const activeEl = document.getElementById("rules-active-label");
       if (activeEl) activeEl.textContent = `${data.active_rules_count} Rules Active`;
@@ -408,15 +820,41 @@ async function calLoadTodaySummary() {
   }
 }
 
-// ── Alerts Feed & Filtering (Live + History) ──
+// ── Alerts Feed & Filtering (All + Live + History) ──
 function switchAlertsTab(tab) {
   _activeTab = tab;
+  document.getElementById("tab-all")?.classList.toggle("active", tab === "all");
   document.getElementById("tab-live")?.classList.toggle("active", tab === "live");
   document.getElementById("tab-history")?.classList.toggle("active", tab === "history");
   const rangeGroup = document.getElementById("history-range");
   if (rangeGroup) rangeGroup.style.display = tab === "history" ? "flex" : "none";
-  if (tab === "live") loadLiveAlerts();
+  if (tab === "all") loadAllAlerts();
+  else if (tab === "live") loadLiveAlerts();
   else loadHistory(_historyDays);
+}
+
+function resetAlertFilters() {
+  const sEl = document.getElementById("alert-search-input");
+  const rEl = document.getElementById("alert-rule-filter");
+  const vEl = document.getElementById("alert-sev-filter");
+  if (sEl) sEl.value = "";
+  if (rEl) rEl.value = "ALL";
+  if (vEl) vEl.value = "ALL";
+  renderFilteredAlerts();
+}
+
+async function loadAllAlerts() {
+  try {
+    const data = await fetchWithTimeout("/api/alerts/history?days=all").then(r => r.json());
+    _alertsCache = Array.isArray(data.alerts) ? data.alerts : [];
+    const badge = document.getElementById("alerts-badge");
+    if (badge) badge.textContent = _alertsCache.length;
+    const navBadge = document.getElementById("nav-alerts-badge");
+    if (navBadge) navBadge.textContent = _alertsCache.length;
+    renderFilteredAlerts();
+  } catch (e) {
+    console.error("All alerts load failed:", e);
+  }
 }
 
 async function loadLiveAlerts() {
@@ -442,6 +880,8 @@ async function loadHistory(days) {
     _alertsCache = Array.isArray(data.alerts) ? data.alerts : [];
     const badge = document.getElementById("alerts-badge");
     if (badge) badge.textContent = _alertsCache.length;
+    const navBadge = document.getElementById("nav-alerts-badge");
+    if (navBadge) navBadge.textContent = _alertsCache.length;
     renderFilteredAlerts();
   } catch (e) {
     console.error("History load failed:", e);
@@ -1129,72 +1569,147 @@ function applyAssistantKql() {
   }
 }
 
-// ── Flow Detail Drawer (Phase 2) ──
+// ── Flow Detail Drawer & Forensic Analyzer (Phase 2) ──
+let _drawerPacketCache = {};
+
+function togglePacketHexDump(eventId) {
+  const row = document.getElementById(`pkt-hex-row-${eventId}`);
+  if (!row) return;
+  row.style.display = row.style.display === "none" ? "table-row" : "none";
+}
+
+function pivotHuntIp(ip) {
+  if (!ip) return;
+  closeFlowDrawer();
+  closeModal();
+  switchWorkspace("hunting");
+  const typeEl = document.getElementById("hunting-type-select");
+  const qEl = document.getElementById("hunting-query-input");
+  const hEl = document.getElementById("hunting-hours-select");
+  if (typeEl) typeEl.value = "ip";
+  if (qEl) qEl.value = ip;
+  if (hEl) hEl.value = "0";
+  executeCustomHunt();
+}
+
+function _renderFlowAlertForensicCard(a, isRelated = false) {
+  const evText = a.evidence ? JSON.stringify(a.evidence, null, 2) : "";
+  const winStr = (a.window_start_str && a.window_end_str) ? `${a.window_start_str} → ${a.window_end_str}` : "";
+  return `
+    <div style="background:rgba(15,23,42,0.75);border:1px solid var(--border);border-radius:8px;padding:10px 12px;margin-bottom:8px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
+        <div style="display:flex;align-items:center;gap:6px;">
+          <span class="rule-badge rule-${a.rule_name}">${escapeHtml(a.rule_name)}</span>
+          <span class="severity-badge sev-${a.severity}">${escapeHtml(a.severity || "medium")}</span>
+          ${isRelated ? '<span style="font-size:0.66rem;color:#94a3b8;background:rgba(148,163,184,0.12);padding:1px 6px;border-radius:4px;">Endpoint Match</span>' : ""}
+        </div>
+        <span class="mono-val" style="font-size:0.7rem;color:var(--text-muted);">${escapeHtml(a.time_str || "")}</span>
+      </div>
+      <div style="font-size:0.76rem;color:#e2e8f0;margin-bottom:6px;">${escapeHtml(a.detail || "No alert detail recorded.")}</div>
+      <div style="display:flex;gap:12px;flex-wrap:wrap;font-size:0.69rem;color:var(--text-secondary);font-family:var(--font-mono);margin-bottom:6px;">
+        <span>Confidence: <strong>${escapeHtml(a.confidence || "heuristic")}</strong></span>
+        ${a.rule_version ? `<span>Rule: <strong>v${escapeHtml(a.rule_version)}</strong></span>` : ""}
+        ${winStr ? `<span>Window: <strong>${escapeHtml(winStr)}</strong></span>` : ""}
+      </div>
+      ${evText ? `<pre style="background:#090d16;border:1px solid rgba(99,130,255,0.16);border-radius:6px;padding:8px 10px;font-family:var(--font-mono);font-size:0.69rem;color:#93c5fd;max-height:140px;overflow:auto;white-space:pre-wrap;word-break:break-word;margin-bottom:6px;">${escapeHtml(evText)}</pre>` : ""}
+      <div style="display:flex;gap:6px;">
+        <button class="btn-secondary" style="padding:2px 8px;font-size:0.7rem;" onclick="openInvestigation(${a.id})">🔍 Full Alert Modal</button>
+        <button class="btn-secondary" style="padding:2px 8px;font-size:0.7rem;" onclick="openCaseFromAlertId(${a.id}, '${escapeHtml(a.rule_name)}', '${escapeHtml(a.dst_ip || "")}')">📁 Create Case</button>
+      </div>
+    </div>
+  `;
+}
+
 async function openFlowDrawer(flowId) {
   const overlay = document.getElementById("flow-drawer-overlay");
   const drawer = document.getElementById("flow-drawer");
   const body = document.getElementById("flow-drawer-body");
   if (overlay) overlay.classList.add("active");
   if (drawer) drawer.classList.add("open");
-  if (body) body.innerHTML = '<div class="loading-state">Loading session details…</div>';
+  if (body) body.innerHTML = '<div class="loading-state">Loading forensic session &amp; per-alert logs…</div>';
 
   try {
     const data = await fetchWithTimeout(`/api/traffic/${flowId}`).then(r => r.json());
     if (data.error) throw new Error(data.error);
     const f = data.flow || {};
     const alerts = data.alerts || [];
+    const relatedAlerts = data.related_endpoint_alerts || [];
     const pkts = data.packet_events || [];
+
+    const l7Badges = [
+      f.app_protocol ? `App: ${f.app_protocol}` : "",
+      f.hostname ? `Host: ${f.hostname}` : "",
+      f.dns_query ? `DNS: ${f.dns_query}` : "",
+      f.http_host ? `HTTP: ${f.http_method || "GET"} ${f.http_host}${f.http_uri || ""}` : "",
+      f.tls_sni ? `TLS SNI: ${f.tls_sni}` : "",
+    ].filter(Boolean);
 
     body.innerHTML = `
       <div style="background:rgba(30,41,59,0.5);border:1px solid var(--border);border-radius:var(--radius-sm);padding:14px;">
-        <div style="font-size:0.72rem;color:var(--text-muted);margin-bottom:4px;">FLOW IDENTIFIER</div>
-        <div class="mono-val" style="color:#818cf8;word-break:break-all;margin-bottom:12px;">${escapeHtml(f.flow_id)}</div>
-        <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;font-size:0.78rem;">
+        <div style="font-size:0.7rem;color:var(--text-muted);margin-bottom:4px;">FLOW IDENTIFIER</div>
+        <div class="mono-val" style="color:#818cf8;word-break:break-all;margin-bottom:10px;">${escapeHtml(f.flow_id)}</div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;font-size:0.77rem;">
           <div><span style="color:var(--text-muted)">Protocol:</span> <strong>${escapeHtml(f.protocol)}</strong></div>
-          <div><span style="color:var(--text-muted)">Direction:</span> <strong>${escapeHtml(f.direction)}</strong></div>
+          <div><span style="color:var(--text-muted)">Direction:</span> <strong>${escapeHtml(f.direction || "—")}</strong></div>
           <div><span style="color:var(--text-muted)">Source:</span> <span class="mono-val">${escapeHtml(f.src_ip)}:${f.src_port || ""}</span></div>
           <div><span style="color:var(--text-muted)">Destination:</span> <span class="mono-val">${escapeHtml(f.dst_ip)}:${f.dst_port || ""}</span></div>
           <div><span style="color:var(--text-muted)">Packets:</span> <span class="mono-val">${f.packet_count ?? f.packets ?? 0}</span></div>
           <div><span style="color:var(--text-muted)">Volume:</span> <span class="mono-val">${formatBytes(f.byte_count ?? f.bytes ?? 0)}</span></div>
-          <div><span style="color:var(--text-muted)">Start:</span> <span class="mono-val">${f.start_time_str}</span></div>
-          <div><span style="color:var(--text-muted)">Last Seen:</span> <span class="mono-val">${f.last_seen_str}</span></div>
+          <div><span style="color:var(--text-muted)">Start:</span> <span class="mono-val">${escapeHtml(f.start_time_str)}</span></div>
+          <div><span style="color:var(--text-muted)">Last Seen:</span> <span class="mono-val">${escapeHtml(f.last_time_str)}</span></div>
         </div>
-        <div style="margin-top:14px;display:flex;gap:8px;">
-          <a class="btn-primary" href="/api/traffic/${f.flow_id}/pcap" download="flow_${f.flow_id.slice(0,12)}.pcap" style="text-decoration:none;">
-            Download PCAP Slice
+        ${l7Badges.length ? `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:10px;">${l7Badges.map(b => `<span class="mono-val" style="font-size:0.68rem;background:rgba(56,189,248,0.1);border:1px solid rgba(56,189,248,0.22);color:#7dd3fc;padding:2px 7px;border-radius:5px;">${escapeHtml(b)}</span>`).join("")}</div>` : ""}
+        <div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap;">
+          <a class="btn-primary" href="/api/traffic/${encodeURIComponent(f.flow_id)}/pcap" download="flow_${escapeHtml(String(f.flow_id).slice(0,12))}.pcap" style="text-decoration:none;font-size:0.74rem;padding:6px 10px;">
+            ⬇ PCAP Slice
           </a>
+          <a class="btn-secondary" href="/api/traffic/${encodeURIComponent(f.flow_id)}/forensics.json" download="forensics_${escapeHtml(String(f.flow_id).slice(0,12))}.json" style="text-decoration:none;font-size:0.74rem;padding:6px 10px;">
+            📄 Forensic Logs (JSON)
+          </a>
+          ${f.src_ip ? `<button class="btn-secondary" style="font-size:0.74rem;padding:6px 10px;" onclick="pivotHuntIp('${escapeHtml(f.src_ip)}')">🎯 Hunt Src IP</button>` : ""}
+          ${f.dst_ip ? `<button class="btn-secondary" style="font-size:0.74rem;padding:6px 10px;" onclick="pivotHuntIp('${escapeHtml(f.dst_ip)}')">🎯 Hunt Dst IP</button>` : ""}
         </div>
       </div>
 
       <div>
-        <h4 style="font-size:0.85rem;font-weight:600;color:#f1f5f9;margin-bottom:8px;">Associated Security Alerts (${alerts.length})</h4>
-        ${alerts.length === 0 ? '<div style="font-size:0.75rem;color:var(--text-muted);">No detection alerts associated with this flow session.</div>' :
-          alerts.map(a => `
-            <div style="background:rgba(30,41,59,0.4);border:1px solid var(--border);border-radius:6px;padding:8px 12px;margin-bottom:6px;">
-              <div style="display:flex;justify-content:space-between;margin-bottom:4px;">
-                <span class="rule-badge rule-${a.rule_name}">${escapeHtml(a.rule_name)}</span>
-                <span class="severity-badge sev-${a.severity}">${escapeHtml(a.severity)}</span>
-              </div>
-              <div style="font-size:0.75rem;color:#cbd5e1;">${escapeHtml(a.detail)}</div>
-            </div>
-          `).join('')}
+        <h4 style="font-size:0.85rem;font-weight:600;color:#f1f5f9;margin-bottom:8px;">Per-Alert Forensic Logs &amp; Stored Evidence (${alerts.length})</h4>
+        ${alerts.length === 0
+          ? '<div style="font-size:0.75rem;color:var(--text-muted);padding:6px 0;">No alerts directly bound to this flow ID.</div>'
+          : alerts.map(a => _renderFlowAlertForensicCard(a, false)).join("")}
       </div>
 
+      ${relatedAlerts.length ? `
+        <div>
+          <h4 style="font-size:0.82rem;font-weight:600;color:#cbd5e1;margin-bottom:8px;">Correlated Endpoint Alerts (${relatedAlerts.length})</h4>
+          ${relatedAlerts.map(a => _renderFlowAlertForensicCard(a, true)).join("")}
+        </div>
+      ` : ""}
+
       <div>
-        <h4 style="font-size:0.85rem;font-weight:600;color:#f1f5f9;margin-bottom:8px;">Recorded Packet Events (${pkts.length})</h4>
-        <div class="table-wrapper" style="max-height:220px;overflow-y:auto;">
+        <h4 style="font-size:0.85rem;font-weight:600;color:#f1f5f9;margin-bottom:8px;">Recorded Packet Events &amp; Wire Hex (${pkts.length})</h4>
+        <div class="table-wrapper" style="max-height:280px;overflow-y:auto;">
           <table class="alerts-table" style="font-size:0.72rem;">
-            <thead><tr><th>#</th><th>Time</th><th>Len</th><th>Flags</th><th>Payload Sample</th></tr></thead>
+            <thead><tr><th>#</th><th>Time</th><th>Len</th><th>TCP Flags</th><th>Payload Preview</th><th>Wire</th></tr></thead>
             <tbody>
-              ${pkts.map(p => `
-                <tr>
-                  <td>${p.packet_index}</td>
-                  <td>${p.time_str || "—"}</td>
-                  <td>${p.packet_len}B</td>
-                  <td>${p.tcp_flags || "—"}</td>
-                  <td class="mono-val" style="max-width:140px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(p.payload_sample || "—")}</td>
-                </tr>
-              `).join('')}
+              ${!pkts.length
+                ? '<tr><td colspan="6" class="empty-state">No packet snapshots retained for this flow (retained on alerted sessions).</td></tr>'
+                : pkts.map(p => `
+                  <tr>
+                    <td>${p.packet_index ?? "—"}</td>
+                    <td>${escapeHtml(p.time_str || "—")}</td>
+                    <td>${p.packet_len}B</td>
+                    <td><span class="mono-val" style="font-size:0.68rem;">${escapeHtml(p.tcp_flags_decoded || p.tcp_flags || "—")}</span></td>
+                    <td class="mono-val" title="${escapeHtml(p.payload_preview || "")}" style="max-width:150px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(p.payload_preview || p.payload_sample || "—")}</td>
+                    <td>${p.hex_dump ? `<button class="btn-secondary" style="padding:1px 6px;font-size:0.66rem;" onclick="togglePacketHexDump('${escapeHtml(p.event_id)}')">Hex</button>` : "—"}</td>
+                  </tr>
+                  ${p.hex_dump ? `
+                    <tr id="pkt-hex-row-${escapeHtml(p.event_id)}" style="display:none;background:#090d16;">
+                      <td colspan="6" style="padding:8px;">
+                        <pre style="font-family:var(--font-mono);font-size:0.66rem;color:#7dd3fc;white-space:pre;overflow-x:auto;margin:0;">${escapeHtml(p.hex_dump)}</pre>
+                      </td>
+                    </tr>
+                  ` : ""}
+                `).join("")}
             </tbody>
           </table>
         </div>
@@ -1227,99 +1742,100 @@ function openSaveSearchModal() {
 
 // ── Threat Hunting Multi-Source Telemetry (Phase 2) ──
 function applyHuntingPreset(preset) {
-  const typeSelect = document.getElementById("hunting-search-type");
+  const typeSelect = document.getElementById("hunting-type-select");
   const queryInput = document.getElementById("hunting-query-input");
+  const hoursSelect = document.getElementById("hunting-hours-select");
 
-  let type = "rule";
-  let query = "";
-
-  if (preset === "high_entropy_dns") {
-    type = "rule";
-    query = "DNS_ANOMALY";
-  } else if (preset === "stealth_scan") {
-    type = "rule";
-    query = "TCP_STEALTH_SCAN";
-  } else if (preset === "icmp_tunnel") {
-    type = "rule";
-    query = "ICMP_TUNNEL";
-  } else if (preset === "fragment_anomaly") {
-    type = "rule";
-    query = "IP_FRAGMENT_ANOMALY";
-  } else if (preset === "cleartext_on_443") {
-    type = "rule";
-    query = "CLEAR_HTTP_ON_TLS_PORT";
-  } else if (preset === "irc_beaconing") {
-    type = "rule";
-    query = "IRC_C2_BEACONING";
+  if (typeSelect) typeSelect.value = "preset";
+  if (queryInput) queryInput.value = preset;
+  if (hoursSelect && preset === "all_alerted_flows") {
+    hoursSelect.value = "0";
   }
-
-  if (typeSelect) typeSelect.value = type;
-  if (queryInput) queryInput.value = query;
 
   executeCustomHunt();
 }
 
 async function executeCustomHunt() {
-  const type = document.getElementById("hunting-search-type")?.value || "rule";
+  const type = document.getElementById("hunting-type-select")?.value || "preset";
   const query = document.getElementById("hunting-query-input")?.value?.trim() || "";
-  const hours = document.getElementById("hunting-time-window")?.value || "24";
+  const hours = document.getElementById("hunting-hours-select")?.value ?? "168";
   const tbody = document.getElementById("hunting-results-tbody");
+  const summaryBar = document.getElementById("hunting-summary-bar");
 
-  if (!query) {
-    showToast("Please enter an indicator, pattern, or rule name", "warning");
+  if (!query && type !== "anomaly") {
+    showToast("Please select a preset or enter a search term, IP, CIDR, or rule", "warning");
     return;
   }
 
-  if (tbody) tbody.innerHTML = `<tr><td colspan="7" class="empty-state">Searching alerts, packet events, flows, and anomalies for [${escapeHtml(query)}]…</td></tr>`;
+  if (tbody) tbody.innerHTML = `<tr><td colspan="8" class="empty-state">Correlating alerts, flows, packet payloads &amp; anomalies for [${escapeHtml(query || "all")}]…</td></tr>`;
 
   try {
     const params = new URLSearchParams({ type, q: query, hours });
-    const data = await fetchWithTimeout(`/api/hunting/search?${params.toString()}`).then(r => r.json());
+    if (type === "preset") params.set("preset", query);
+    const data = await fetchWithTimeout(`/api/hunting/search?${params.toString()}`, {}, 10000).then(r => r.json());
 
     if (data.error) {
-      if (tbody) tbody.innerHTML = `<tr><td colspan="7" class="empty-state" style="color:#f87171;">Hunt search error: ${escapeHtml(data.error)}</td></tr>`;
+      if (tbody) tbody.innerHTML = `<tr><td colspan="8" class="empty-state" style="color:#f87171;">Hunt search error: ${escapeHtml(data.error)}</td></tr>`;
       showToast(`Search error: ${data.error}`, "error");
       return;
     }
 
     const results = data.results || [];
-    if (!tbody) return;
+    const ss = data.sources_summary || {};
+    if (summaryBar) {
+      summaryBar.style.display = "flex";
+      summaryBar.innerHTML = `
+        <span><strong>${data.total ?? results.length}</strong> correlated matches (${data.duration_ms ?? 0}ms)</span>
+        <span>🚨 Alerts: <strong>${ss.alerts ?? 0}</strong></span>
+        <span>🌊 Flows: <strong>${ss.flows ?? 0}</strong></span>
+        <span>📦 Packets: <strong>${ss.packets ?? 0}</strong></span>
+        <span>📊 Anomalies: <strong>${ss.anomalies ?? 0}</strong></span>
+        <span>🖥 Unique Sources: <strong>${ss.unique_sources ?? 0}</strong></span>
+      `;
+    }
 
+    if (!tbody) return;
     if (!results.length) {
-      tbody.innerHTML = `<tr><td colspan="7" class="empty-state">No telemetry matching [${escapeHtml(query)}] across alerts, flows, or anomalies in the past ${hours}h.</td></tr>`;
+      const winLabel = hours === "0" ? "all recorded telemetry" : `the past ${hours}h`;
+      tbody.innerHTML = `<tr><td colspan="8" class="empty-state">No telemetry matching [${escapeHtml(query)}] across alerts, flows, packets, or anomalies in ${winLabel}.</td></tr>`;
       return;
     }
 
     tbody.innerHTML = results.map(r => {
       let classBadge = `<span class="severity-badge sev-low">${escapeHtml(r.classification)}</span>`;
       if (r.classification === "Existing IDS alert") {
-        classBadge = `<span class="severity-badge sev-high">Existing IDS Alert</span>`;
+        classBadge = `<span class="severity-badge sev-high">IDS Alert</span>`;
       } else if (r.classification === "Suspicious traffic indicator") {
-        classBadge = `<span class="severity-badge sev-medium">Suspicious Traffic</span>`;
+        classBadge = `<span class="severity-badge sev-medium">Traffic Indicator</span>`;
       } else if (r.classification === "Statistical anomaly") {
-        classBadge = `<span class="severity-badge" style="background:rgba(245,158,11,0.2);color:#fbbf24;border:1px solid rgba(245,158,11,0.3);">Statistical Anomaly</span>`;
+        classBadge = `<span class="severity-badge" style="background:rgba(245,158,11,0.2);color:#fbbf24;border:1px solid rgba(245,158,11,0.3);">Anomaly</span>`;
       }
 
-      const actionBtn = r.flow_id
-        ? `<button class="btn-secondary" style="padding:2px 6px;font-size:0.72rem;" onclick="openFlowDrawer('${r.flow_id}')">Inspect Flow</button>`
-        : (r.alert_id
-            ? `<button class="btn-secondary" style="padding:2px 6px;font-size:0.72rem;" onclick="openInvestigation(${r.alert_id})">🔍 Alert</button>`
-            : `—`);
+      const srcLabel = r.src_ip ? `${escapeHtml(r.src_ip)}${r.src_port ? ":" + r.src_port : ""}` : "—";
+      const dstLabel = r.dst_ip ? `${escapeHtml(r.dst_ip)}${r.dst_port ? ":" + r.dst_port : ""}` : "—";
+      const evSummary = r.evidence ? ` · ${escapeHtml(JSON.stringify(r.evidence).slice(0, 90))}` : "";
+      const detailText = `${r.detail || r.details || "—"}${evSummary}`;
+
+      const btns = [];
+      if (r.alert_id) btns.push(`<button class="btn-secondary" style="padding:2px 6px;font-size:0.7rem;" onclick="openInvestigation(${r.alert_id})" title="Inspect alert evidence">🔍 Alert</button>`);
+      if (r.flow_id) btns.push(`<button class="btn-secondary" style="padding:2px 6px;font-size:0.7rem;" onclick="openFlowDrawer('${escapeHtml(r.flow_id)}')" title="Open Traffic Analyzer forensics">🌊 Flow</button>`);
+      if (r.src_ip && r.src_ip !== "127.0.0.1") btns.push(`<button class="btn-secondary" style="padding:2px 6px;font-size:0.7rem;" onclick="pivotHuntIp('${escapeHtml(r.src_ip)}')" title="Pivot hunt on Source IP">🎯</button>`);
 
       return `
         <tr>
-          <td><span class="mono-val" style="font-size:0.75rem;">${escapeHtml(r.time_str || "—")}</span></td>
+          <td><span class="mono-val" style="font-size:0.73rem;">${escapeHtml(r.time_str || "—")}</span></td>
           <td>${classBadge}</td>
-          <td><span class="ip-cell">${escapeHtml(r.indicator || "—")}</span></td>
           <td><span class="rule-badge rule-${r.context}">${escapeHtml(r.context || "—")}</span></td>
+          <td><span class="ip-cell">${srcLabel}</span></td>
+          <td><span class="ip-cell">${dstLabel}</span></td>
           <td><span class="mono-val">${escapeHtml(r.proto_port || "—")}</span></td>
-          <td class="alert-detail-cell" title="${escapeHtml(r.details || '')}">${escapeHtml(r.details || "—")}</td>
-          <td>${actionBtn}</td>
+          <td class="alert-detail-cell" title="${escapeHtml(detailText)}" style="max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(r.detail || r.details || "—")}${r.evidence ? ` <span style="color:#818cf8;font-family:var(--font-mono);font-size:0.68rem;">[+evidence]</span>` : ""}</td>
+          <td style="white-space:nowrap;display:flex;gap:4px;">${btns.length ? btns.join("") : "—"}</td>
         </tr>
       `;
     }).join("");
   } catch (e) {
-    if (tbody) tbody.innerHTML = `<tr><td colspan="7" class="empty-state" style="color:#f87171;">Threat hunt failed: ${escapeHtml(e.message)}</td></tr>`;
+    if (tbody) tbody.innerHTML = `<tr><td colspan="8" class="empty-state" style="color:#f87171;">Threat hunt failed: ${escapeHtml(e.message)}</td></tr>`;
   }
 }
 
@@ -2115,17 +2631,43 @@ async function loadSettings() {
   try {
     const sys = await fetchWithTimeout("/api/system/metrics").then(r => r.json());
     const box = document.getElementById("system-telemetry-box");
+    const ht = sys.host_telemetry || {};
+    const cap = sys.capabilities || {};
+    const prof = sys.performance_profile || {};
     if (box) {
       box.innerHTML = `
-        Uptime: <strong>${sys.uptime_str || "—"}</strong> · Storage: <strong>${sys.storage.db_size_mb} MB (${sys.storage.db_backend})</strong><br/>
-        Hardware Cores: <strong>${sys.capabilities.physical_cores ?? "—"} Physical (${sys.capabilities.effective_cpu_quota ?? "—"} Effective Quota)</strong><br/>
-        Available RAM: <strong>${(sys.capabilities.available_ram_mb ?? 0).toFixed(0)} MB</strong> · 1m Load Avg: <strong>${(sys.capabilities.load_1m ?? 0).toFixed(2)}</strong><br/>
-        Parallel Engine Profile: <strong style="color:#818cf8;">${sys.performance_profile.name || "auto"} (${sys.performance_profile.workers || 1} workers)</strong>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:10px;">
+          <div style="background:rgba(30,41,59,0.45);border:1px solid var(--border);border-radius:6px;padding:10px 12px;">
+            <div style="color:#64748b;font-size:0.68rem;text-transform:uppercase;">Compute &amp; Memory</div>
+            <div>CPU Utilization: <strong style="color:#e2e8f0;">${Number(ht.cpu_percent || 0).toFixed(1)}%</strong> (${ht.cpu_cores ?? cap.physical_cores ?? "—"} logical / ${cap.physical_cores ?? "—"} physical, quota ${cap.effective_cpu_quota ?? "—"})</div>
+            <div>Load Avg (1m/5m/15m): <strong>${Number(ht.load_avg_1m ?? cap.load_avg_1m ?? 0).toFixed(2)} / ${Number(ht.load_avg_5m || 0).toFixed(2)} / ${Number(ht.load_avg_15m || 0).toFixed(2)}</strong></div>
+            <div>RAM: <strong>${Number(ht.memory_percent || 0).toFixed(1)}%</strong> (${Number(ht.mem_used_gb || 0).toFixed(2)} / ${Number(ht.mem_total_gb || 0).toFixed(2)} GB · Free ${Number(ht.mem_avail_gb || 0).toFixed(2)} GB · RSS ${Number(ht.proc_rss_mb || 0).toFixed(1)} MB)</div>
+            <div>Disk: <strong>${Number(ht.disk_percent || 0).toFixed(1)}%</strong> (${Number(ht.disk_used_gb || 0).toFixed(1)} / ${Number(ht.disk_total_gb || 0).toFixed(1)} GB · Free ${Number(ht.disk_free_gb || 0).toFixed(1)} GB)</div>
+          </div>
+          <div style="background:rgba(30,41,59,0.45);border:1px solid var(--border);border-radius:6px;padding:10px 12px;">
+            <div style="color:#64748b;font-size:0.68rem;text-transform:uppercase;">Live Capture &amp; Pipeline Speed</div>
+            <div>Packet Speed: <strong style="color:#34d399;">${Number(ht.capture_pps || 0).toFixed(1)} pps</strong> (${_formatBitrate(ht.capture_kbps || 0)}) on <strong>${escapeHtml(ht.interface || "auto")}</strong></div>
+            <div>Peak / Avg / Engine: <strong>${Number(ht.peak_pps || 0).toFixed(1)} / ${Number(ht.avg_pps || 0).toFixed(1)} / ${Number(ht.engine_pps || 0).toFixed(1)} pps</strong></div>
+            <div>Pipeline Latency: <strong>${Number(ht.avg_latency_us || 0).toFixed(1)} µs avg · ${Number(ht.p95_latency_us || 0).toFixed(1)} µs p95</strong> · Failed checks: <strong>${ht.failed_checks ?? 0}</strong></div>
+            <div>Adaptive Parser: <strong>${escapeHtml(ht.capture_backend || "unknown")}</strong> · <strong>${escapeHtml(ht.adaptive_mode || "HYBRID_NORMAL")}</strong> (${Number(ht.fast_parsed_pct || 0).toFixed(1)}% binary fast-path, ${Number(ht.scapy_fallback_packets || 0)} Scapy fallback)</div>
+            <div>Buffer &amp; Drops: Queue <strong>${Number(ht.queue_depth || 0)} / ${Number(ht.queue_capacity || 0)}</strong> · Ring Drops <strong>${Number(ht.queue_drops || 0)}</strong> · Kernel Drops <strong>${Number(ht.kernel_drops || 0)}</strong></div>
+            <div>Captured / Logged Packets: <strong>${Number(ht.total_packets_captured || 0).toLocaleString()} live · ${Number(ht.db_total_packets || 0).toLocaleString()} DB (${Number(ht.active_flows_60s || 0)} flows/60s)</strong></div>
+          </div>
+          <div style="background:rgba(30,41,59,0.45);border:1px solid var(--border);border-radius:6px;padding:10px 12px;">
+            <div style="color:#64748b;font-size:0.68rem;text-transform:uppercase;">Storage &amp; Engine Profile</div>
+            <div>Uptime: <strong>${escapeHtml(sys.uptime_str || "—")}</strong></div>
+            <div>Database: <strong>${sys.storage?.db_size_mb ?? 0} MB (${escapeHtml(sys.storage?.db_backend || "sqlite")})</strong> · <strong>${Number(sys.storage?.flow_count || 0).toLocaleString()}</strong> flows · <strong>${Number(sys.storage?.alert_count || 0).toLocaleString()}</strong> alerts</div>
+            <div>Parallel Profile: <strong style="color:#818cf8;">${escapeHtml(prof.name || prof.profile || "auto")}</strong> (${prof.workers || prof.worker_count || 1} compute · ${prof.io_workers || "—"} I/O workers · mode <strong>${escapeHtml(prof.execution_mode || "thread")}</strong> · chunk ${prof.batch_size || prof.chunk_size || 32} · ring ${Number(prof.live_ring_capacity || 16384).toLocaleString()} · max batch ${prof.adaptive_max_batch || 64})</div>
+          </div>
+        </div>
       `;
     }
   } catch (e) {}
 
   // 3. Audit trail
+  try {
+    await loadDnsAllowlistSettings();
+  } catch (e) {}
   try {
     const logs = await fetchWithTimeout("/api/audit-log?limit=20").then(r => r.json());
     const tbody = document.getElementById("audit-log-tbody");
@@ -2177,6 +2719,99 @@ async function toggleBaselineQuarantine() {
   }
 }
 
+async function loadDnsAllowlistSettings() {
+  try {
+    const data = await fetchWithTimeout("/api/dns/allowlist").then(r => r.json());
+    const sumEl = document.getElementById("dns-allowlist-summary");
+    const srcEl = document.getElementById("dns-allowlist-sources");
+    const custEl = document.getElementById("dns-custom-exceptions-list");
+    if (sumEl) {
+      const updStr = data.updated_at ? _formatDateTimeLocal(Number(data.updated_at) * 1000) : "Offline core baseline";
+      sumEl.innerHTML = `Active Verified Domains: <strong style="color:#34d399;">${Number(data.total_active_domains || 0).toLocaleString()}</strong> · Cached Feed Entries: <strong>${Number(data.total_feed_domains || 0).toLocaleString()}</strong> · Built-in Core: <strong>${data.builtin_core_count || 0}</strong> · Last Sync: <strong>${escapeHtml(updStr)}</strong>`;
+    }
+    if (srcEl) {
+      srcEl.innerHTML = (data.sources || []).map(s => {
+        const ok = String(s.status || "").startsWith("verified");
+        return `
+          <div style="background:rgba(30,41,59,0.45);border:1px solid var(--border);border-radius:6px;padding:9px 11px;">
+            <div style="display:flex;justify-content:space-between;gap:8px;align-items:center;">
+              <strong style="font-size:0.77rem;color:#e2e8f0;">${escapeHtml(s.name)}</strong>
+              <span style="font-size:0.66rem;padding:2px 6px;border-radius:4px;background:${ok ? 'rgba(16,185,129,0.16)' : 'rgba(245,158,11,0.16)'};color:${ok ? '#34d399' : '#fbbf24'};">${escapeHtml(s.status)}</span>
+            </div>
+            <div style="font-family:var(--font-mono);font-size:0.7rem;color:#94a3b8;margin-top:4px;">
+              v${escapeHtml(s.version || "—")} · <strong>${Number(s.admitted_count || 0).toLocaleString()}</strong> admitted · <span title="Shared/multi-tenant hosts blocked for anti-evasion">${Number(s.rejected_shared_count || 0)} shared blocked</span>
+            </div>
+          </div>
+        `;
+      }).join("");
+    }
+    if (custEl) {
+      const hostChips = (data.trusted_host_domains || []).map(d =>
+        `<span style="font-family:var(--font-mono);font-size:0.72rem;background:rgba(99,102,241,0.16);border:1px solid rgba(99,102,241,0.35);color:#a5b4fc;padding:3px 8px;border-radius:4px;">🛡 ${escapeHtml(d)} (TRUSTED_HOSTS)</span>`
+      );
+      const customChips = (data.custom_exceptions || []).map(d =>
+        `<span style="font-family:var(--font-mono);font-size:0.72rem;background:rgba(16,185,129,0.14);border:1px solid rgba(16,185,129,0.3);color:#6ee7b7;padding:3px 8px;border-radius:4px;display:inline-flex;align-items:center;gap:6px;">${escapeHtml(d)} <button type="button" data-domain="${escapeHtml(d)}" onclick="removeCustomDnsException(this.dataset.domain)" style="background:none;border:none;color:#f87171;cursor:pointer;font-size:0.75rem;padding:0;" title="Remove">✕</button></span>`
+      );
+      custEl.innerHTML = [...hostChips, ...customChips].join("") || `<span style="font-size:0.72rem;color:#64748b;">No custom exceptions added yet.</span>`;
+    }
+  } catch (e) {}
+}
+
+async function refreshDnsAllowlistFeeds() {
+  const btn = document.getElementById("dns-allowlist-refresh-btn");
+  if (btn) { btn.disabled = true; btn.textContent = "⏳ Syncing CISA & MISP…"; }
+  try {
+    const res = await fetchWithTimeout("/api/dns/allowlist/refresh", {
+      method: "POST",
+      headers: getAuthHeaders({ "Content-Type": "application/json" }),
+    }, 30000).then(r => r.json());
+    showToast(`DNS exception feeds synced: ${Number(res.total_active_domains || 0).toLocaleString()} verified domains`, "success");
+    await loadDnsAllowlistSettings();
+  } catch (e) {
+    showToast(`Feed sync failed: ${e.message}`, "error");
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = "↻ Sync Gov & MISP Feeds"; }
+  }
+}
+
+async function addCustomDnsException() {
+  const inp = document.getElementById("dns-allowlist-input");
+  const domain = (inp ? inp.value : "").trim();
+  if (!domain) return;
+  try {
+    const r = await fetchWithTimeout("/api/dns/allowlist/custom", {
+      method: "POST",
+      headers: getAuthHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify({ domain, remove: false }),
+    });
+    const res = await r.json();
+    if (!r.ok) {
+      showToast(res.error || "Rejected invalid/unsafe domain", "error");
+      return;
+    }
+    if (inp) inp.value = "";
+    showToast(res.message || "Added DNS exception", "success");
+    await loadDnsAllowlistSettings();
+  } catch (e) {
+    showToast(`Failed: ${e.message}`, "error");
+  }
+}
+
+async function removeCustomDnsException(domain) {
+  try {
+    const r = await fetchWithTimeout("/api/dns/allowlist/custom", {
+      method: "POST",
+      headers: getAuthHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify({ domain, remove: true }),
+    });
+    const res = await r.json();
+    if (r.ok) {
+      showToast(res.message || "Removed exception", "success");
+      await loadDnsAllowlistSettings();
+    }
+  } catch (e) {}
+}
+
 // ── SSE Live Streaming ──
 function initSse() {
   if (typeof EventSource === "undefined") {
@@ -2191,13 +2826,14 @@ function initSse() {
       _alertsCache.unshift(alert);
       if (_alertsCache.length > 500) _alertsCache.pop();
 
-      if (_activeTab === "live") {
+      if (_activeTab === "all" || _activeTab === "live") {
         renderFilteredAlerts();
         const badge = document.getElementById("alerts-badge");
         if (badge) badge.textContent = _alertsCache.length;
         const navBadge = document.getElementById("nav-alerts-badge");
         if (navBadge) navBadge.textContent = _alertsCache.length;
       }
+      _sidebarAlertCount += 1;
       prependRecentAlert(alert);
     } catch (e) {
       console.error("SSE parse error:", e);
@@ -2212,8 +2848,8 @@ function initSse() {
 function formatBytes(bytes) {
   if (!bytes || bytes === 0) return "0 B";
   const k = 1024;
-  const sizes = ["B", "KB", "MB", "GB"];
-  const i = Math.floor(Math.log(bytes) / Math.log(k));
+  const sizes = ["B", "KB", "MB", "GB", "TB"];
+  const i = Math.min(sizes.length - 1, Math.floor(Math.log(bytes) / Math.log(k)));
   return parseFloat((bytes / Math.pow(k, i)).toFixed(1)) + " " + sizes[i];
 }
 
@@ -2221,22 +2857,36 @@ function formatBytes(bytes) {
 function refreshAll() {
   loadRuleMetadata();
   loadStatus();
+  loadOverviewTelemetry(_overviewDays);
+  loadSystemStatusBars();
   loadObservations();
   loadChart();
-  if (_activeTab === "live") loadLiveAlerts();
+  if (_activeTab === "all") loadAllAlerts();
+  else if (_activeTab === "live") loadLiveAlerts();
   else loadHistory(_historyDays);
   calLoadTodaySummary();
 }
 
 // ── App Startup ──
 document.addEventListener("DOMContentLoaded", () => {
+  // Clear any browser-restored filter state so all alerts & flows display by default
+  const resetIds = ["alert-search-input", "traffic-search-input", "traffic-port-filter", "traffic-kql-input", "global-search-input"];
+  resetIds.forEach(id => { const el = document.getElementById(id); if (el) el.value = ""; });
+  if (document.getElementById("alert-rule-filter")) document.getElementById("alert-rule-filter").value = "ALL";
+  if (document.getElementById("alert-sev-filter")) document.getElementById("alert-sev-filter").value = "ALL";
+  if (document.getElementById("traffic-alert-filter")) document.getElementById("traffic-alert-filter").value = "all";
+
   initCsrf();
   initChart();
+  initOverviewCharts();
+  startLiveClockTicker();
   loadRuleMetadata();
   loadStatus();
+  loadOverviewTelemetry(_overviewDays);
+  loadSystemStatusBars();
   loadObservations();
   loadChart();
-  loadLiveAlerts();
+  loadAllAlerts();
   loadRecentAlerts();
   renderCalendar(_calYear, _calMonth);
   calLoadTodaySummary();
@@ -2268,6 +2918,15 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   }
 
+  // Live 3-second PPS & host system status refresh
+  setInterval(() => {
+    const ov = document.getElementById("ws-overview");
+    const st = document.getElementById("ws-settings");
+    if ((ov && !ov.classList.contains("hidden")) || (st && !st.classList.contains("hidden"))) {
+      loadSystemStatusBars();
+    }
+  }, 3000);
+
   // Periodic polling for non-SSE panels (guarded against overlapping slow requests)
   setInterval(async () => {
     if (_pollInFlight) return;
@@ -2275,6 +2934,8 @@ document.addEventListener("DOMContentLoaded", () => {
     try {
       await Promise.allSettled([
         loadStatus(),
+        loadOverviewTelemetry(_overviewDays),
+        loadSystemStatusBars(),
         loadObservations(),
         loadChart(),
       ]);
