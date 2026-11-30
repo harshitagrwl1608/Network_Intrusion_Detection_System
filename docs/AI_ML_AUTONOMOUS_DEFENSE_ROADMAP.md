@@ -11,9 +11,9 @@
 > [!IMPORTANT]
 > ### ⚠️ Status and Epistemic Disclaimer
 > **This document is an architectural design specification and future research roadmap.**
-> The capabilities described herein—including stateful network entity tracking, adaptive statistical baselining, machine learning anomaly detection (e.g., Isolation Forest, behavioral clustering), automated incident correlation graphs, AI-assisted security analyst copilot, and autonomous intrusion prevention—represent NetGuard's **long-term evolutionary direction**.
+> NetGuard already includes statistical traffic baselining (Rolling Median, Median Absolute Deviation, and EWMA), anomaly telemetry, and a quarantine control. The long-term roadmap moves beyond these current capabilities into richer network-entity modelling, machine-learning anomaly detection (e.g., Isolation Forest and behavioural clustering), automated incident correlation, an AI-assisted analyst copilot, and policy-bounded intrusion prevention.
 >
-> NetGuard IDS is currently a **lightweight, deterministic, rule-based Intrusion Detection System** with 23 evidence-driven detection rules, Deep Packet Inspection (DPI), heuristic sliding-window state tracking, and a real-time Flask SOC visualization dashboard. **None of the autonomous or machine learning capabilities described in this roadmap are currently active in production code.** They are intentionally staged across disciplined phases requiring strict empirical verification before deployment.
+> NetGuard IDS is currently a **lightweight, deterministic, rule-based Intrusion Detection System** with 23 evidence-driven detection rules, 18 internal DPI signatures within `PAYLOAD_HIT`, bounded state tracking, statistical baselines, a real-time Flask SOC dashboard, traffic forensics, case management, and asynchronous notifications. The advanced ML models, AI copilot, distributed sensor mesh, and autonomous prevention described here remain future work and are not presented as implemented features.
 
 ---
 
