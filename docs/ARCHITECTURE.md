@@ -1,7 +1,7 @@
 # NetGuard IDS — System Architecture
 
 > [!NOTE]
-> This document describes the **currently implemented** architecture as of the DPI hardening release (commit `31df624`).
+> This document describes the current implementation on `main` as of November 30, 2026. Linux live capture prefers the AF_PACKET hybrid backend when available and falls back to Scapy sniffing when that backend cannot be used.
 > For the future AI/ML roadmap, see [AI_ML_AUTONOMOUS_DEFENSE_ROADMAP.md](AI_ML_AUTONOMOUS_DEFENSE_ROADMAP.md).
 
 ---
@@ -16,7 +16,7 @@ It operates by inspecting individual packets as they arrive (live capture or PCA
 ```
 ┌─────────────────────────────────────────────────────────────────────┐
 │                        Packet Sources                               │
-│  Live interface (Scapy sniff)  |  PCAP file (Scapy rdpcap / binary) │
+│  Live interface (AF_PACKET hybrid / Scapy fallback) | PCAP replay │
 └──────────────────┬──────────────────────────────────────────────────┘
                    │ raw packets
                    ▼
