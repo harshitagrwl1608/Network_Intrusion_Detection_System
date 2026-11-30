@@ -106,7 +106,7 @@ editcap -F pcap input.pcapng output.pcap
 
 ## 5. Running the Test Suite
 
-The test suite has **854 tests** across 42 test modules:
+The latest GitHub Actions run on `main` (CI run [#161](https://github.com/harshitagrwl1608/Network_Intrusion_Detection_System/actions/runs/46479093483), November 30, 2026) completed with **1,078 passed, 15 skipped, and 630 subtests passed**. The result is a CI snapshot and will change as tests are added.
 
 ```bash
 cd /path/to/Network_Intrusion_Detection_System
@@ -121,7 +121,7 @@ python3 -m pytest ids_project/tests/test_payload_detection.py -v
 python3 -m pytest ids_project/tests/ -v --tb=short
 ```
 
-Expected output: `854 passed` (no failures, no skips).
+Latest verified CI snapshot: `1,078 passed, 15 skipped, 630 subtests passed`. Local results may differ with Python version, optional dependencies, or environment.
 
 ---
 
@@ -180,7 +180,7 @@ Network_Intrusion_Detection_System/
 │   │   ├── replay.py            # Deterministic PCAP replay engine
 │   │   ├── run_eval.py          # Synthetic evaluation (42 scenarios)
 │   │   └── reporting/           # Report builder, validator, contract
-│   ├── tests/                   # 854 tests across 42 modules
+│   ├── tests/                   # Unit, integration, security and regression tests
 │   └── data/                    # Synthetic test PCAPs and blocklist
 ├── docs/                        # Developer documentation (this directory)
 ├── scripts/

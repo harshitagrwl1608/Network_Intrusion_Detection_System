@@ -38,7 +38,7 @@ ids_project/
 │
 ├── parallel/                # High-throughput parallel processing pipeline
 │   ├── profile.py           # Hardware capability discovery (cores, cgroups, RAM) & profile selector
-│   └── pipeline.py          # Lock-free parallel capture pipeline with bounded monotonic reorder buffer
+│   └── pipeline.py          # Resource-aware parallel packet parsing with sequence-ordered reassembly and a bounded reorder buffer
 │
 ├── reports/                 # Multi-format report generator
 │   └── generator.py         # 9 report types (Daily, Weekly, Monthly, Incident, PCAP, etc.) in HTML/JSON/CSV
@@ -60,7 +60,7 @@ ids_project/
 │   ├── run_eval.py          # Synthetic scenario evaluation (42 attack scenarios + benign check)
 │   └── reporting/           # Single-source-of-truth reporting standard (contract, builder, validator)
 │
-├── tests/                   # 878 unit and regression tests across 43 test modules
+├── tests/                   # Latest main CI: 1,078 passed, 15 skipped, 630 subtests (run #161)
 │
 └── data/                    # Synthetic attack PCAP fixtures and local threat intel cache
 ```
@@ -75,7 +75,7 @@ Execute these commands from the repository root:
 # 1. Activate virtual environment
 source ids_project/.venv/bin/activate
 
-# 2. Run test suite (878 tests)
+# 2. Run test suite
 python3 -m pytest ids_project/tests -q
 
 # 3. Run synthetic scenario evaluation (42 scenarios)
