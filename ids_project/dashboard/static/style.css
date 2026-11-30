@@ -120,10 +120,10 @@ body {
 
 .sidebar-nav {
   flex: 1;
-  padding: 12px 10px;
+  padding: 10px;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 3px;
   overflow-y: auto;
   scrollbar-width: none;
 }
@@ -286,6 +286,8 @@ body {
   border-radius: 999px;
   font-size: 0.76rem;
   color: var(--text-secondary);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .analyst-avatar {
@@ -333,6 +335,7 @@ body {
   display: flex;
   align-items: center;
   gap: 12px;
+  flex-shrink: 0;
 }
 
 .status-pill {
@@ -345,6 +348,8 @@ body {
   background: var(--bg-card);
   font-size: 0.8rem;
   font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
   transition: border-color 0.3s;
 }
 
@@ -387,6 +392,8 @@ body {
   font-family: var(--font-mono);
   font-size: 0.78rem;
   color: var(--text-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .refresh-btn {
@@ -400,6 +407,8 @@ body {
   color: #a5b4fc;
   font-size: 0.8rem;
   font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
   cursor: pointer;
   transition: all 0.2s;
 }
@@ -1215,6 +1224,12 @@ tbody tr:hover {
   font-size: 0.7rem;
   font-weight: 600;
   text-transform: uppercase;
+}
+
+.sev-critical {
+  background: rgba(220, 38, 38, 0.22);
+  color: #fca5a5;
+  border: 1px solid rgba(239, 68, 68, 0.35);
 }
 
 .sev-high {
@@ -2064,6 +2079,10 @@ tbody tr:hover {
   background: rgba(255, 255, 255, 0.045);
 }
 
+.cal-obs-item.sev-critical {
+  border-left-color: #ef4444;
+}
+
 .cal-obs-item.sev-high {
   border-left-color: #f87171;
 }
@@ -2104,6 +2123,8 @@ tbody tr:hover {
   font-size: 0.73rem;
   font-weight: 500;
   font-family: var(--font-mono);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .rules-active-dot {
@@ -2233,7 +2254,7 @@ tbody tr:hover {
   align-items: center;
   gap: 10px;
   width: 100%;
-  padding: 10px 12px;
+  padding: 8px 12px;
   background: transparent;
   border: 1px solid transparent;
   border-radius: 8px;
