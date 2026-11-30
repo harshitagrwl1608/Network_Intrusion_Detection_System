@@ -18,6 +18,7 @@ import time
 import socket
 import logging
 import threading
+from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from typing import Optional, Dict, Any, List
 
@@ -32,24 +33,33 @@ class ReverseDNSResolver:
 
     def __init__(
         self,
-        max_workers: int = 4,
+        max_workers: Optional[int] = None,
         positive_ttl_s: float = 3600.0,
         negative_ttl_s: float = 300.0,
         timeout_s: float = 1.0,
         cache_ttl: Optional[float] = None,
         negative_ttl: Optional[float] = None,
+        max_cache_size: int = 4096,
     ):
         if cache_ttl is not None:
             positive_ttl_s = cache_ttl
         if negative_ttl is not None:
             negative_ttl_s = negative_ttl
+        if max_workers is None:
+            try:
+                from parallel.profile import resolve_performance_profile
+                max_workers = int(resolve_performance_profile().get("io_workers", 8))
+            except Exception:
+                import os as _os
+                max_workers = max(4, min(32, (_os.cpu_count() or 2) * 2))
 
         self.positive_ttl_s = positive_ttl_s
         self.negative_ttl_s = negative_ttl_s
         self.timeout_s = timeout_s
+        self.max_cache_size = max(64, int(max_cache_size))
 
         # IP -> {"hostname": str, "resolved_at": float, "expires_at": float, "success": bool}
-        self._cache: Dict[str, Dict[str, Any]] = {}
+        self._cache: OrderedDict[str, Dict[str, Any]] = OrderedDict()
         self._pending: set = set()
         self._lock = threading.Lock()
 
@@ -94,6 +104,7 @@ class ReverseDNSResolver:
         with self._lock:
             entry = self._cache.get(ip)
             if entry and entry["expires_at"] > now:
+                self._cache.move_to_end(ip)
                 return entry.get("hostname") if entry["success"] else None
         return None
 
@@ -168,6 +179,9 @@ class ReverseDNSResolver:
                 "expires_at": expires_at,
                 "success": success,
             }
+            self._cache.move_to_end(ip)
+            while len(self._cache) > self.max_cache_size:
+                self._cache.popitem(last=False)
 
     def resolve_batch(self, ip_list: List[str]) -> Dict[str, Dict[str, Any]]:
         """

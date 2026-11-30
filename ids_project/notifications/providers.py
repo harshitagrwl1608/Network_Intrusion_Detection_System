@@ -137,6 +137,11 @@ class EmailProvider:
         """True when a username is set but the password is absent."""
         return bool(self.user) and not bool(self.password)
 
+    def _formatted_from(self) -> str:
+        """Return RFC 2822 display-name + addr, e.g. 'SOC Alerts <user@gmail.com>'."""
+        from email.utils import formataddr
+        return formataddr((self.from_name, self.from_addr))
+
     @property
     def is_configured(self) -> bool:
         return bool(self.host and self.from_addr)

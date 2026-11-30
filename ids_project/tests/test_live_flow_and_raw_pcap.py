@@ -225,6 +225,62 @@ class TestLiveFlowAndRawPcap(unittest.TestCase):
         self.assertIn("error", data)
         self.assertIn("No raw packet capture retained", data["error"])
 
+    def test_flow_tracker_incremental_flush_does_not_double_count(self):
+        """Repeated periodic flushes on an active flow must emit exact incremental deltas, not O(k^2) inflation."""
+        tracker = FlowTracker(db_conn=self.conn, max_active_flows=100, flow_idle_timeout=60.0)
+        t0 = 1700000500.0
+        fid = None
+        for i in range(5):
+            _, fid = tracker.process_packet({
+                "type": "IP", "protocol": "TCP",
+                "src_ip": "192.168.1.20", "dst_ip": "142.250.190.46",
+                "src_port": 55555, "dst_port": 443,
+                "ip_len": 100, "timestamp": t0 + i * 0.1,
+            })
+        tracker.flush()
+
+        cur = self.conn.cursor()
+        cur.execute("SELECT packet_count, byte_count, alert_count FROM network_flows WHERE flow_id = ?", (fid,))
+        p1, b1, a1 = cur.fetchone()
+        self.assertEqual(p1, 5)
+        self.assertEqual(b1, 500)
+        self.assertEqual(a1, 0)
+
+        # Flush again with NO new packets -> counts must stay 5 / 500
+        tracker.flush()
+        cur.execute("SELECT packet_count, byte_count FROM network_flows WHERE flow_id = ?", (fid,))
+        p1_repeat, b1_repeat = cur.fetchone()
+        self.assertEqual(p1_repeat, 5)
+        self.assertEqual(b1_repeat, 500)
+
+        # Add 3 more packets and 1 correlated alert, flush twice more -> must equal 8 / 800 / 1 (NOT 5+8=13!)
+        for i in range(3):
+            _, _ = tracker.process_packet({
+                "type": "IP", "protocol": "TCP",
+                "src_ip": "192.168.1.20", "dst_ip": "142.250.190.46",
+                "src_port": 55555, "dst_port": 443,
+                "ip_len": 100, "timestamp": t0 + 10.0 + i * 0.1,
+            })
+        tracker.correlate_alert({"rule_name": "TLS_ANOMALY", "flow_id": fid, "protocol": "TCP"}, alert_id=42)
+        tracker.flush()
+        # Add 2 more packets and let prune_stale evict + final flush -> exact total 10 / 1000 / 1
+        for i in range(2):
+            tracker.process_packet({
+                "type": "IP", "protocol": "TCP",
+                "src_ip": "192.168.1.20", "dst_ip": "142.250.190.46",
+                "src_port": 55555, "dst_port": 443,
+                "ip_len": 100, "timestamp": t0 + 20.0 + i * 0.1,
+            })
+        tracker.prune_stale(now=t0 + 200.0)
+        tracker.stop()
+
+        cur.execute("SELECT packet_count, byte_count, alert_count FROM network_flows WHERE flow_id = ?", (fid,))
+        p_final, b_final, a_final = cur.fetchone()
+        cur.close()
+        self.assertEqual(p_final, 10, "Cumulative DB packet_count must match exact packet count across multiple flushes")
+        self.assertEqual(b_final, 1000)
+        self.assertEqual(a_final, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

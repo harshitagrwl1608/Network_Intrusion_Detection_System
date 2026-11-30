@@ -73,7 +73,7 @@ class NotificationOutboxManager:
     Manages non-blocking outbox enqueueing and asynchronous background delivery.
     """
 
-    def __init__(self, conn=None, min_severity: str = "high",
+    def __init__(self, conn=None, min_severity: str = "medium",
                  cooldown_s: float = 300.0, max_retries: int = 3,
                  main_conn=None, cooldown_seconds=None):
         self._conn = conn if conn is not None else main_conn
@@ -480,20 +480,38 @@ class NotificationOutboxManager:
             return 0
 
         now = time.time()
-        ph = "%s" if _is_postgres() else "?"
-        cur = self._conn.cursor()
-        cur.execute(
-            f"""
-            SELECT id, provider, recipient, subject, message_body, retry_count,
-                   max_retries, payload_json
-            FROM notification_outbox
-            WHERE status = 'pending' AND next_retry_at <= {ph}
-            ORDER BY next_retry_at ASC LIMIT {ph}
-            """,
-            (now, max_items)
-        )
-        rows = [dict(r) for r in cur.fetchall()]
-        cur.close()
+        from storage.db import _sqlite_lock
+
+        with self._lock:
+            if _is_postgres():
+                cur = self._conn.cursor()
+                cur.execute(
+                    """
+                    SELECT id, provider, recipient, subject, message_body,
+                           retry_count, max_retries, payload_json
+                    FROM notification_outbox
+                    WHERE status = 'pending' AND next_retry_at <= %s
+                    ORDER BY next_retry_at ASC LIMIT %s
+                    """,
+                    (now, max_items)
+                )
+                rows = [dict(r) for r in cur.fetchall()]
+                cur.close()
+            else:
+                with _sqlite_lock:
+                    cur = self._conn.cursor()
+                    cur.execute(
+                        """
+                        SELECT id, provider, recipient, subject, message_body,
+                               retry_count, max_retries, payload_json
+                        FROM notification_outbox
+                        WHERE status = 'pending' AND next_retry_at <= ?
+                        ORDER BY next_retry_at ASC LIMIT ?
+                        """,
+                        (now, max_items)
+                    )
+                    rows = [dict(r) for r in cur.fetchall()]
+                    cur.close()
 
         delivered = 0
         for r in rows:
@@ -705,7 +723,10 @@ class NotificationOutboxManager:
         set_parts = [f"{k} = {ph}" for k in kwargs.keys()]
         values = list(kwargs.values()) + [n_id]
         sql = f"UPDATE notification_outbox SET {', '.join(set_parts)} WHERE id = {ph}"
-        with self._lock:
+        from contextlib import nullcontext
+        from storage.db import _sqlite_lock
+        lock_ctx = nullcontext() if _is_postgres() else _sqlite_lock
+        with self._lock, lock_ctx:
             cur = self._conn.cursor()
             cur.execute(sql, values)
             self._conn.commit()
@@ -858,10 +879,10 @@ class NotificationOutboxManager:
 _global_outbox_manager: NotificationOutboxManager | None = None
 
 
-def get_outbox_manager(conn=None) -> NotificationOutboxManager:
+def get_outbox_manager(conn=None, min_severity: str = "medium") -> NotificationOutboxManager:
     global _global_outbox_manager
     if _global_outbox_manager is None:
-        _global_outbox_manager = NotificationOutboxManager(conn=conn)
+        _global_outbox_manager = NotificationOutboxManager(conn=conn, min_severity=min_severity)
     elif conn is not None and _global_outbox_manager._conn is None:
         _global_outbox_manager.set_connection(conn)
     return _global_outbox_manager
