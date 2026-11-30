@@ -2,11 +2,11 @@
 
 > **A Lightweight, First-Principles Network Intrusion Detection System with Plain-Language SOC Visualization**
 
-[![Status](https://img.shields.io/badge/Tests-878%20Passed-brightgreen.svg?style=flat-square)](ids_project/tests/)
+[![Status](https://img.shields.io/badge/Tests-1078%20Passed-brightgreen.svg?style=flat-square)](https://github.com/harshitagrwl1608/Network_Intrusion_Detection_System/actions/runs/46479093483)
 [![Python](https://img.shields.io/badge/Python-3.11%2B-blue.svg?style=flat-square&logo=python)](https://python.org)
 [![Rules](https://img.shields.io/badge/Rules-23%20Evidence--Driven-orange.svg?style=flat-square)](docs/DETECTION_ENGINE.md)
 [![DPI](https://img.shields.io/badge/DPI-HttpParser%20%7C%2018%20Signatures-blueviolet.svg?style=flat-square)](docs/DETECTION_ENGINE.md#12-payload_hit)
-[![Capture](https://img.shields.io/badge/Capture-Scapy%20%7C%20Fast%20Binary%20PCAP-red.svg?style=flat-square)](docs/ARCHITECTURE.md)
+[![Capture](https://img.shields.io/badge/Capture-AF_PACKET%20%7C%20Scapy%20Fallback-red.svg?style=flat-square)](docs/ARCHITECTURE.md)
 [![Web UI](https://img.shields.io/badge/Dashboard-Flask%203.0%2B%20%7C%20SSE-green.svg?style=flat-square&logo=flask)](ids_project/dashboard/)
 [![Storage](https://img.shields.io/badge/Storage-SQLite%20%2F%20PostgreSQL-informational.svg?style=flat-square&logo=postgresql)](ids_project/storage/db.py)
 [![License](https://img.shields.io/badge/License-MIT-lightgrey.svg?style=flat-square)](LICENSE)
@@ -18,12 +18,12 @@
 Modern small-office and home networks face sophisticated threats, from automated credential brute force and network scanning to web exploit injection and data exfiltration. While enterprise tools such as Suricata, Zeek, or Snort offer powerful inspection engines, their output consists of opaque technical event logs designed for specialized SOC teams.
 
 **NetGuard IDS** is built from first principles to provide transparent, explainable network threat detection:
-1. **Engineered from Scratch:** Packet capture, protocol decoding, stateful sliding-window counters, and pattern matching are written in Python without black-box engine dependencies.
+1. **Purpose-built detection core:** The packet normalization, stateful detection logic, correlation heuristics, and rule engine are implemented in Python, with Scapy used for packet decoding and compatibility rather than delegating detection to a bundled black-box IDS engine.
 2. **23 Evidence-Driven Detection Rules:** Governed by strict rule admission invariants where every rule provides distinct, justified, tested, and maintainable detection value.
 3. **Application-Aware DPI (`HttpParser`):** Deep packet inspection contextualizes HTTP requests, methods, paths, headers, and form bodies to eliminate false alarms on benign protocol traffic while detecting SQLi, XSS, webshell uploads, and Log4Shell.
 4. **Plain-Language Incident Narratives:** Translates low-level packet heuristics into clear, actionable sentences for everyday network administrators.
-5. **Interactive 10-Workspace SOC Platform:** Responsive dark-mode dashboard featuring 10 dedicated analyst workspaces (Traffic Explorer with bidirectional 5-tuple flow tracking and PCAP slicing, Threat Hunting, Incident Cases, Isolated PCAP Analysis, 9-Format Reporting, Statistical Baselines with Median Absolute Deviation, and Rule Tuning).
-6. **High-Throughput Parallel Pipeline:** Lock-free concurrent parsing pool with bounded monotonic reorder buffer auto-tuned to hardware capability (`low`, `balanced`, `throughput`), yielding 100% exact alert reconciliation against the sequential reference engine.
+5. **Interactive 10-Workspace SOC Platform:** A responsive dashboard with Overview, Traffic Explorer, Alerts, Threat Hunting, PCAP Analysis, Cases & Incidents, Reports, Network Devices, Rule Health & Tuning, and Settings & Telemetry. Reporting supports nine report types in HTML, JSON, and CSV.
+6. **Resource-Aware Parallel Processing:** A hardware-aware packet parsing pipeline with ordered reassembly, a bounded reorder buffer, and configurable profiles (`low`, `balanced`, `throughput`). Regression tests compare parallel results with the sequential reference path.
 7. **Strict Isolation & Zero Mockups:** Every feature is backed by real persistent database models (SQLite/PostgreSQL) and active REST APIs; offline PCAP replays run inside an isolated sandbox guaranteeing zero contamination of live monitoring data.
 
 ---
@@ -33,7 +33,7 @@ Modern small-office and home networks face sophisticated threats, from automated
 ```mermaid
 flowchart TD
     subgraph Ingestion ["Packet Ingestion"]
-        Live["Live Interface (Scapy sniff)"]
+        Live["Live Interface (AF_PACKET hybrid; Scapy fallback)"]
         Replay["Offline PCAP Replay (Binary / Text)"]
     end
 
@@ -84,7 +84,7 @@ Detailed, developer-grade documentation is organized in the [`docs/`](docs/) dir
 | 🚀 **[docs/INSTALLATION_AND_USAGE.md](docs/INSTALLATION_AND_USAGE.md)** | Step-by-step setup, running with or without root, live monitoring, PCAP replay, and evaluation commands. |
 | ⚙️ **[docs/CONFIGURATION.md](docs/CONFIGURATION.md)** | Complete reference of all configurable thresholds, timings, paths, and environment variable overrides. |
 | 🔍 **[docs/DETECTION_ENGINE.md](docs/DETECTION_ENGINE.md)** | Exhaustive technical guide to all 23 detection rules, the 18 DPI signatures, state bounding, and limitations. |
-| 🧪 **[docs/TESTING_AND_DATA_SOURCES.md](docs/TESTING_AND_DATA_SOURCES.md)** | Breakdown of the 854-test suite, 42 test modules, synthetic PCAPs, and the 22-capture external benchmark corpus. |
+| 🧪 **[docs/TESTING_AND_DATA_SOURCES.md](docs/TESTING_AND_DATA_SOURCES.md)** | Latest CI test result, synthetic PCAP fixtures, and the 22-capture external benchmark corpus. |
 | 📊 **[docs/EVALUATION_RESULTS.md](docs/EVALUATION_RESULTS.md)** | Scientifically careful evaluation metrics, alert reconciliation, ground-truth flow matching, and DPI hardening results. |
 | 🛠️ **[docs/DEVELOPMENT_WORKFLOW.md](docs/DEVELOPMENT_WORKFLOW.md)** | Guide for contributors: adding a detection rule, LRU memory bounding, Git branch invariants, and testing gates. |
 | 🔧 **[docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md)** | Solutions for common runtime errors, socket permission setup, PCAPNG conversion, and privacy safeguards. |
@@ -123,7 +123,7 @@ pip install -r ids_project/requirements.txt
 ### 3. Run Automated Tests & Synthetic Evaluation
 
 ```bash
-# Run the complete test suite (854 unit and regression tests)
+# Latest GitHub Actions main CI result: 1,078 passed, 15 skipped, 630 subtests
 python3 -m pytest ids_project/tests -q
 
 # Run synthetic scenario evaluation (42 attack scenarios + benign check)
@@ -195,15 +195,15 @@ The `PAYLOAD_HIT` engine evaluates packet payloads and TCP stream slices using a
 
 NetGuard's detection efficacy is verified across multiple empirical tiers:
 
-1. **Unit & Regression Suite:** **854 passed** tests across 42 modules (`ids_project/tests/`).
-2. **Controlled Synthetic Scenarios:** **42 / 42** attack scenarios detected; **0 false positives** on benign traffic (`run_eval.py`).
-3. **Multi-Dataset Ground-Truth Benchmark (22 PCAPs, 3.24 GiB, 37.5M packets):**
-   - Replay across GeNIS, CICIoT2023, CTU-IoT-23, Wireshark sample captures, and Fox-IT Log4Shell honeypots (582 total alerts reconciled across 156 flow TPs, 137 benign FPs, 26 unscorable, 263 scenario-level, and 0 unmatched).
+1. **Unit & Regression Suite:** **1,078 passed, 15 skipped, and 630 subtests passed** in GitHub Actions on `main` (CI run [#161](https://github.com/harshitagrwl1608/Network_Intrusion_Detection_System/actions/runs/46479093483)).
+2. **Controlled Synthetic Scenarios:** **42 / 42** attack scenarios detected and **0 alerts on the synthetic benign fixture** (`run_eval.py`). This is a fixture result, not a claim of zero false positives on arbitrary live networks.
+3. **Historical Multi-Dataset Ground-Truth Benchmark (22 PCAPs, 3.24 GiB, 37.5M packets):**
+   - Historical replay across GeNIS, CICIoT2023, CTU-IoT-23, Wireshark samples, and Fox-IT Log4Shell honeypots: 582 alerts reconciled into 156 flow-level TPs, 137 benign FPs, 26 unscorable, 263 scenario-level, and 0 unmatched. The benchmark snapshot predates the latest tuning and is not a fresh run on current `main`.
    - **156 Flow True Positives** verified against published 5-tuple ground-truth labels.
    - **263 scenario-level alerts** occurred in attack-labelled captures. Individual alert-to-ground-truth attribution is unavailable for these captures, so they are not counted as flow-verified true positives.
    - Detailed per-rule confusion matrices and throughput statistics recorded in [docs/EVALUATION_RESULTS.md](docs/EVALUATION_RESULTS.md).
-4. **DPI Hardening Verification (6 Evaluated Captures):**
-   - **Benign FP Elimination:** Reduced false-positive SQLi alerts in benign email/web browsing (`genis_benign_user_activity`) from **8 to 0 (-100% FP elimination)**.
+4. **Historical DPI Hardening Verification (6 Evaluated Captures):**
+   - **Benign FP Reduction:** In the evaluated benign email/web capture (`genis_benign_user_activity`), the hardening change reduced SQLi false alerts from **8 to 0**. This is a capture-specific before/after result.
    - **Capture-Specific Attack Verification:**
      - `ciciot_sqli`: **48 alerts** (`PAYLOAD_HIT` SQL injection).
      - `ciciot_xss`: **19 alerts** (`PAYLOAD_HIT` cross-site scripting).

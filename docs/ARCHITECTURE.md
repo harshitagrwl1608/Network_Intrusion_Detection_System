@@ -1,7 +1,7 @@
 # NetGuard IDS — System Architecture
 
 > [!NOTE]
-> This document describes the **currently implemented** architecture as of the DPI hardening release (commit `31df624`).
+> This document describes the current implementation on `main` as of November 30, 2026. Linux live capture prefers the AF_PACKET hybrid backend when available and falls back to Scapy sniffing when that backend cannot be used.
 > For the future AI/ML roadmap, see [AI_ML_AUTONOMOUS_DEFENSE_ROADMAP.md](AI_ML_AUTONOMOUS_DEFENSE_ROADMAP.md).
 
 ---
@@ -16,7 +16,7 @@ It operates by inspecting individual packets as they arrive (live capture or PCA
 ```
 ┌─────────────────────────────────────────────────────────────────────┐
 │                        Packet Sources                               │
-│  Live interface (Scapy sniff)  |  PCAP file (Scapy rdpcap / binary) │
+│  Live interface (AF_PACKET hybrid / Scapy fallback) | PCAP replay │
 └──────────────────┬──────────────────────────────────────────────────┘
                    │ raw packets
                    ▼
@@ -64,7 +64,7 @@ It operates by inspecting individual packets as they arrive (live capture or PCA
 |---|---|
 | `ids_project/main.py` | Entry point. Starts analysis loop, sniffer, and Flask dashboard as threads. |
 | `ids_project/config.py` | All configuration variables — thresholds, paths, feature flags. Reads from environment or `.env`. |
-| `ids_project/capture/sniffer.py` | Packet capture (`start_sniff`) and PCAP replay (`replay_pcap`). Normalises packets into typed event records. |
+| `ids_project/capture/sniffer.py` | Linux AF_PACKET hybrid live capture with Scapy fallback, packet normalization, and PCAP replay support. |
 | `ids_project/engine/rules.py` | All 23 detection rules and `RuleEngine`. 7500+ lines. |
 | `ids_project/engine/http_parser.py` | `HttpParser` — parses raw TCP payloads into HTTP messages for DPI context. Used by `PayloadRule`. |
 | `ids_project/engine/blocklist.py` | Loads and updates the IP blocklist from feodotracker.abuse.ch. |
@@ -83,14 +83,14 @@ It operates by inspecting individual packets as they arrive (live capture or PCA
 ```mermaid
 sequenceDiagram
     participant OS as Network Interface
-    participant Scapy
-    participant extract as _extract()
+    participant Capture as AF_PACKET / Scapy fallback
+    participant extract as _extract() / _fast_extract()
     participant engine as RuleEngine
     participant db as storage/db.py
     participant dashboard as Flask Dashboard
 
-    OS->>Scapy: raw frame
-    Scapy->>extract: Packet object
+    OS->>Capture: raw frame
+    Capture->>extract: raw bytes or Scapy packet
     extract->>engine: event record (dict)
     engine->>engine: BlocklistRule.check()
     engine->>engine: TcpFlagAnomalyRule.check()
