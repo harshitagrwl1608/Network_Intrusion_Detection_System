@@ -40,20 +40,20 @@ flowchart TD
 
 ## 2. Dedicated SOC Workspaces
 
-The NetGuard frontend (`ids_project/dashboard/templates/index.html`) is structured into 10 purpose-built analyst workspaces, selectable via the persistent sidebar navigation:
+The NetGuard frontend (`ids_project/dashboard/templates/index.html`) features a collapsible left-sidebar SPA across the SOC navigation views (Overview, Alerts, Alert Calendar, Traffic Monitor, Threat Hunting, PCAP Analysis, Cases & Incidents, Reports, Devices, Rules & Health, and Settings):
 
 | # | Workspace Name | Primary Focus | Key Capabilities |
 |---|----------------|---------------|------------------|
-| 1 | **Overview** | Executive Telemetry & Radar | Real-time PPS/BPS charts, alert distribution by severity, top attacking IPs, system status. |
-| 2 | **Traffic Explorer** | Deep Session Forensics | Bidirectional 5-tuple flow search, server-side pagination, duration/volume sorting, CSV export. |
-| 3 | **Alerts** | Alert Triage & Response | Dynamic rule dropdown (all 23 rules), acknowledgment, resolution, detail inspection drawer. |
-| 4 | **Threat Hunting** | Query Builder & Saved Searches | Ad-hoc filter construction, query persistence, pivot hunting on protocols and ports. |
+| 1 | **Overview (Dashboard)** | Executive Telemetry & Radar | 5 sparkline KPI cards (`1d`/`7d`/`30d`), Traffic & Threat Overview line/24h-rule chart, Top Attack Types donut, live SSE Recent Alerts, System Status host telemetry bars, and Plain-Language Summary. |
+| 2 | **Traffic Monitor** | Deep Session Forensics | KQL + CIDR subnet queries (`src_ip : "192.168.1.0/24"`), Visual Query Builder, natural-language Query Assistant, server-side pagination, CSV export, and forensic JSON/PCAP session export. |
+| 3 | **Alerts & Alert Calendar** | Alert Triage & Historical Heatmap | Dynamic rule dropdown (all 23 rules), live SSE stream, history ranges, monthly calendar heatmap with per-day alert drilldown, and investigation modal. |
+| 4 | **Threat Hunting** | Proactive Hypothesis Search | 10 pre-configured hypotheses (`all_alerted_flows`, `dns_anomalies`, `stealth_scan`, `icmp_tunnel`, etc.) + KQL/CIDR/IP/domain/payload correlation across alerts, flows, packet events, and anomalies. |
 | 5 | **PCAP Analysis** | Offline Packet Forensics | Drag-and-drop PCAP upload, isolated sandboxed replay, job progress polling, artifact download. |
-| 6 | **Cases & Incidents** | Case Lifecycle & Collaboration | Multi-alert incident bundling, status progression, analyst notes, audit history. |
-| 7 | **Reports** | Governance & Compliance | 9 automated report types in HTML, JSON, and CSV format across custom time windows. |
+| 6 | **Cases & Incidents** | Case Lifecycle & Collaboration | Multi-alert incident bundling, status progression, analyst notes, HTML case report export, audit history. |
+| 7 | **Reports** | Governance & Compliance | 9 automated report types in HTML, JSON, and CSV format across custom time windows, plus **Generate & Email** (`To`/`Cc`/`Bcc`) via durable outbox. |
 | 8 | **Network Devices** | Asset Inventory & ARP Integrity | LAN host discovery, IP-MAC binding history, IEEE 802 randomized MAC classification. |
-| 9 | **Rule Health & Tuning** | Detection Governance | Analyst feedback loop (`true_positive`/`false_positive`), confusion matrix, zero double-counting. |
-| 10 | **Settings & Telemetry** | Diagnostics & System Metrics | Hardware capability auto-tuning, notification outbox monitoring, tamper-evident audit logs. |
+| 9 | **Rules & Health** | Detection Governance | Analyst feedback loop (`true_positive`/`false_positive`), effective precision metrics, tuning recommendations. |
+| 10 | **Settings & Telemetry** | Diagnostics, Feeds & Integrations | Hardware capability auto-tuning, SMTP/Telegram/Webhook/SMS configuration wizard, baseline quarantine toggle, Verified DNS Exception Feeds (CISA `.gov` + CIRCL MISP + local exceptions), and audit logs. |
 
 ---
 
@@ -82,16 +82,22 @@ The dashboard backend (`ids_project/dashboard/app.py`) provides authenticated RE
 ### Rule Inventory
 - `GET /api/rules`: Returns complete metadata inventory for all 23 detection rules, including version, category, default severity, confidence, and bound protocols.
 
-### Traffic Explorer
-- `GET /api/traffic`: Search and filter network flows.
-  - Query parameters: `src_ip`, `dst_ip`, `protocol`, `port`, `sort_by` (`last_seen`, `packet_count`, `byte_count`, `duration`), `order` (`asc`, `desc`), `page`, `page_size`.
-- `GET /api/traffic/<flow_id>`: Detailed flow session state, correlated alerts, and packet events.
+### Overview Telemetry & Live Capture Metrics
+- `GET /api/overview/telemetry?days=1|7|30`: Aggregated KPI counts, bucketed sparklines, traffic & threat timeline, and top attack types breakdown.
+- `GET /api/metrics`: Live `PacketProcessingMetrics` snapshot (`counters`, `throughput`, `latency` percentiles, `capture_pipeline` backend/adaptive mode/drops).
+
+### Traffic Explorer & Session Forensics
+- `GET /api/traffic`: Search and filter network flows (`q` KQL/CIDR query, `src_ip`, `dst_ip`, `protocol`, `port`, `direction`, `alerted`, `sort_by`, `order`, `page`, `page_size`).
+- `POST /api/traffic/assistant`: Deterministic natural-language to KQL query translation.
+- `GET /api/traffic/<flow_id>`: Detailed flow session state, correlated alerts with parsed `evidence`, decoded TCP flags (`tcp_flags_decoded`), and packet hex dump.
+- `GET /api/traffic/<flow_id>/forensics.json`: Download correlated forensic JSON bundle (flow, alerts, packet events).
 - `GET /api/traffic/<flow_id>/pcap`: Stream synthesized binary `.pcap` capture of the specific flow.
 - `GET /api/traffic/export`: Download current flow search results as CSV.
 
-### Threat Hunting & Saved Searches
-- `GET /api/saved-searches`: List saved hunting queries.
-- `POST /api/saved-searches`: Persist a named hunting filter (`name`, `description`, `query_params_json`).
+### Proactive Threat Hunting & Saved Searches
+- `GET /api/hunting/search`: Correlated hypothesis search (`type=preset|rule|ip|cidr|port|domain|string|anomaly|kql`, `preset`, `q`, `hours`) returning unified results across `alerts`, `network_flows`, `packet_events`, and `traffic_anomalies`.
+- `GET /api/saved-searches` / `GET /api/traffic/saved-searches`: List saved hunting queries.
+- `POST /api/saved-searches` / `POST /api/traffic/saved-searches`: Persist a named hunting filter (`name`, `description`, `query_params_json`).
 - `DELETE /api/saved-searches/<id>`: Remove a saved query.
 
 ### Offline PCAP Analysis
@@ -122,9 +128,13 @@ The dashboard backend (`ids_project/dashboard/app.py`) provides authenticated RE
 ### Detection Health & Feedback
 - `POST /api/feedback/reclassify`: Reclassify an alert (`true_positive` vs. `false_positive`) with an analyst rationale, updating rule metrics without double-counting.
 
-### System Metrics & Telemetry
-- `GET /api/system/metrics`: Hardware capabilities, auto-tuned parallel profile, queue depths, and disk storage metrics.
+### System Metrics, Concurrency & DNS Allowlist
+- `GET /api/system/metrics`: Host CPU/RAM/disk utilization, live `capture_pps` / `peak_pps` / `avg_pps`, hardware capabilities, auto-tuned parallel profile, queue depths, and DB storage metrics.
 - `GET /api/audit-log`: Query immutable administrative and analyst action logs.
+- `GET /api/dns/allowlist`: Return status, entry counts, feed metadata, and custom exceptions for verified `DNS_FREQ` exception feeds (CISA `.gov` + CIRCL MISP).
+- `POST /api/dns/allowlist/refresh`: Force-refresh CISA `.gov` and CIRCL MISP feeds and hot-reload active `DnsRule` instances.
+- `POST /api/dns/allowlist/custom`: Add or remove a validated local exception domain and hot-reload `DnsRule`.
+- **Non-Blocking Concurrency**: Flask request threads use per-thread SQLite WAL connections (`PRAGMA journal_mode=WAL`) and resolve public GeoIP / reverse DNS asynchronously via bounded `OrderedDict` LRU + negative caches (`pending` returned immediately on cache miss).
 
 ---
 

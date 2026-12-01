@@ -6,11 +6,11 @@
 
 > [!CAUTION]
 > **Strict Repository Guardrails**:
-> - **Authorized Development Branch:** `antigravity/overnight-work`
+> - **Authorized Development Branch:** `antigravity/dashboard-forensics`
 > - **Never commit directly to `main` or push to `main`.**
 > - **Never force-push (`git push -f`) or delete existing branches.**
 > - **Never execute destructive resets (`git reset --hard`) or wholesale directory purges (`git clean -fd`)** without absolute safety verification.
-> - **Always push strictly to `origin/antigravity/overnight-work`.**
+> - **Always push strictly to `origin/antigravity/dashboard-forensics`.**
 
 ### Commit Message Conventions
 
@@ -261,16 +261,16 @@ def test_new_attack_rule_invalid_inputs():
 
 ## 4. Verification & Quality Gates
 
-Before committing any change to `antigravity/overnight-work`, verify all quality gates:
+Before committing any change to `antigravity/dashboard-forensics`, verify all quality gates:
 
 ```bash
 # 1. Run the full unit and regression test suite
 python3 -m pytest ids_project/tests -q
-# Gate: 100% pass (baseline: 854+ passed, 0 failures)
+# Gate: 100% pass (1,084 passed locally with Chrome, 1,078 passed in headless CI, 0 failures)
 
 # 2. Run the synthetic evaluation harness
 python3 ids_project/evaluation/run_eval.py
-# Gate: 42 attack alerts, 0 false positives on benign traffic
+# Gate: 42/42 TP, 0 FN, 0 false positives on benign traffic
 
 # 3. Check code formatting and static invariants
 git diff --check
