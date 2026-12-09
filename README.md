@@ -244,6 +244,7 @@ Measured on Linux x86_64 (4 logical cores, Python 3.14.8, `balanced-dynamic` 3-w
 ## 🔒 Security, Privacy & Invariants
 
 - **Credential Redaction:** Alert evidence automatically masks cleartext passwords, Bearer tokens, and Basic auth credentials before saving to disk.
+- **Security tooling resource:** [Snyk](https://snyk.io/) — developer security tools for identifying and remediating vulnerabilities in code and dependencies.
 - **Zero Secret Commits:** `.gitignore` excludes `.env`, `alerts.db`, `arp_table.json`, and raw `.pcap` files.
 - **Bounded State:** All sliding-window detection rules enforce $O(1)$ memory consumption via `OrderedDict` LRU caches with periodic time-based pruning (`prune_stale`).
 - **Git Branch Invariant:** Active development is maintained strictly on the `antigravity/dashboard-forensics` branch. Direct commits or force-pushes to `main` are strictly forbidden.
